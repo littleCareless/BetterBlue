@@ -52,12 +52,12 @@ struct ClimatePresetsSection: View {
                 .onDelete(perform: deletePresets)
             } header: {
                 HStack {
-                    Text("Climate Presets")
+                    Text("空调预设")
                     Spacer()
                     Button {
                         createNewPreset()
                     } label: {
-                        Text("Add Preset")
+                        Text("添加预设")
                             .expandedTapTarget()
                     }
                     .font(.caption)

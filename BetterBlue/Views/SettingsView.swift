@@ -87,7 +87,7 @@ struct SettingsView: View {
                                 VStack(alignment: .leading) {
                                     Text(bbVehicle.displayName)
                                         .font(.headline)
-                                    Text("VIN: \(bbVehicle.vin)")
+                                    Text("VIN：\(bbVehicle.vin)")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
@@ -96,7 +96,7 @@ struct SettingsView: View {
                         .onMove(perform: moveVehicles)
                         .onDelete(perform: hideVehicles)
                     } header: {
-                        Text("Vehicles")
+                        Text("车辆")
                     }
                 }
 
@@ -117,16 +117,22 @@ struct SettingsView: View {
                                 Spacer()
                             }
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingLogout = account
+                            } label: {
+                                Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        }
                     }
-                    .onDelete(perform: deleteAccounts)
                 } header: {
                     HStack {
-                        Text("Accounts")
+                        Text("账号")
                         Spacer()
                         NavigationLink {
                             AddAccountView()
                         } label: {
-                            Text("Add Account")
+                            Text("添加账号")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -135,25 +141,25 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Refresh Interval", selection: $appSettings.widgetRefreshInterval) {
+                    Picker("刷新间隔", selection: $appSettings.widgetRefreshInterval) {
                         ForEach(WidgetRefreshInterval.allCases, id: \.rawValue) { interval in
                             Text(interval.displayName).tag(interval)
                         }
                     }
-                    Toggle("Widget Notifications", isOn: $appSettings.notificationsEnabled)
+                    Toggle("小组件通知", isOn: $appSettings.notificationsEnabled)
                     Toggle(isOn: $appSettings.liveActivitiesEnabled) {
                         HStack(spacing: 6) {
-                            Text("Live Activities")
+                            Text("实时活动")
                             Button {
                                 showingLiveActivitiesInfo = true
                             } label: {
-                                Text("Beta")
+                                Text("测试版")
                                     .font(.caption2)
                                     .fontWeight(.bold)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(Color.blue)
-                                    .foregroundColor(.white)
+                                    .background(DSColor.accent)
+                                    .foregroundColor(DSColor.textOnAccent)
                                     .clipShape(Capsule())
                                     .expandedTapTarget()
                             }
@@ -161,23 +167,23 @@ struct SettingsView: View {
                         }
                     }
                     if showsNightlyChargeCheck {
-                        Toggle("Start When Charging Begins", isOn: $appSettings.nightlyChargeCheckEnabled)
+                        Toggle("充电开始时启动", isOn: $appSettings.nightlyChargeCheckEnabled)
                         if appSettings.nightlyChargeCheckEnabled {
                             DatePicker(
-                                "Check At",
+                                "检查时间",
                                 selection: nightlyCheckTimeBinding,
                                 displayedComponents: .hourAndMinute
                             )
                             if appSettings.nightlyChargeCheckMinutes != nil,
                                LiveActivityManager.defaultNightlyCheckTime(for: displayedVehicles) != nil {
-                                Button("Use Charging Schedule Time") {
+                                Button("使用充电计划时间") {
                                     appSettings.nightlyChargeCheckMinutes = nil
                                 }
                             }
                         }
                     }
                 } header: {
-                    Text("Widget Settings")
+                    Text("小组件设置")
                 } footer: {
                     if showsNightlyChargeCheck, appSettings.nightlyChargeCheckEnabled {
                         Text(nightlyCheckFooter)
@@ -188,13 +194,13 @@ struct SettingsView: View {
                 .onChange(of: appSettings.nightlyChargeCheckMinutes) { syncNightlyCheck() }
 
                 Section {
-                    Picker("Distance Unit", selection: $appSettings.preferredDistanceUnit) {
+                    Picker("距离单位", selection: $appSettings.preferredDistanceUnit) {
                         ForEach(Distance.Units.allCases) { unit in
                             Text(unit.displayName).tag(unit)
                         }
                     }
 
-                    Picker("Temperature Unit", selection: $appSettings.preferredTemperatureUnit) {
+                    Picker("温度单位", selection: $appSettings.preferredTemperatureUnit) {
                         ForEach(Temperature.Units.allCases) { unit in
                             Text(unit.displayName).tag(unit)
                         }
@@ -203,40 +209,40 @@ struct SettingsView: View {
                     // Only the EV trip screen uses it, so hide it from
                     // gas-only garages.
                     if displayedVehicles.contains(where: { $0.fuelType.hasElectricCapability }) {
-                        Picker("Efficiency Unit", selection: $appSettings.preferredEfficiencyUnit) {
+                        Picker("能耗单位", selection: $appSettings.preferredEfficiencyUnit) {
                             ForEach(EfficiencyUnit.allCases) { unit in
                                 Text(unit.abbreviation).tag(unit)
                             }
                         }
                     }
                 } header: {
-                    Text("Units")
+                    Text("单位")
                 }
 
                 Section {
-                    Toggle("Debug Mode", isOn: $appSettings.debugModeEnabled)
+                    Toggle("调试模式", isOn: $appSettings.debugModeEnabled)
 
                     if appSettings.debugModeEnabled {
                         #if DEBUG
-                            NavigationLink("Map Centering Debug") {
+                            NavigationLink("地图居中调试") {
                                 MapCenteringDebugView()
                             }
                         #endif
 
-                        NavigationLink("HTTP Logs") {
+                        NavigationLink("网络日志") {
                             HTTPLogView()
                         }
 
-                        NavigationLink("Sync Diagnostics") {
+                        NavigationLink("同步诊断") {
                             DiagnosticInfoView()
                         }
 
-                        NavigationLink("Widget Status") {
+                        NavigationLink("小组件状态") {
                             WidgetStatusDebugView()
                         }
                     }
 
-                    Button("Clear All Data") {
+                    Button("清除所有数据") {
                         showingClearDataAlert = true
                     }
                     .foregroundColor(.red)
@@ -247,7 +253,7 @@ struct SettingsView: View {
                             .foregroundColor(result.contains("Error") ? .red : .green)
                     }
 
-                    Button("Export Debug Data") {
+                    Button("导出调试数据") {
                         showingExportSheet = true
                     }
 
@@ -257,58 +263,58 @@ struct SettingsView: View {
                     let systemReports = SystemDiagnostics.shared.reportURLs
                     if !systemReports.isEmpty {
                         ShareLink(items: systemReports) {
-                            Text("Share Crash & Hang Reports (\(systemReports.count))")
+                            Text("分享崩溃报告（\(systemReports.count)）")
                         }
                     }
                 } header: {
-                    Text("Debug Settings")
+                    Text("调试设置")
                 }
 
                 Section {
                     // Walk-away-lock Shortcuts guide hidden until the packaged
                     // shortcut is ready to distribute.
                     // NavigationLink(destination: WalkAwayLockGuideView()) {
-                    //     Label("Walk-Away Lock", systemImage: "car.side.lock")
+                    //     Label("离车自动上锁", systemImage: "car.side.lock")
                     // }
                     NavigationLink(destination: TroubleshootingView()) {
-                        Label("Troubleshooting", systemImage: "questionmark.circle")
+                        Label("故障排查", systemImage: "questionmark.circle")
                     }
                 } header: {
-                    Text("Help")
+                    Text("帮助")
                 }
 
                 // About section with version and GitHub links
                 Section {
                     if let version = Bundle.main.releaseVersionNumber, let build = Bundle.main.buildVersionNumber {
                         HStack {
-                            Label("Version Number", systemImage: "calendar")
+                            Label("版本号", systemImage: "calendar")
                             Spacer()
                             Text(version)
                         }
                         HStack {
-                            Label("Build Number", systemImage: "swift")
+                            Label("构建号", systemImage: "swift")
                             Spacer()
                             Text(build)
                         }
                     }
 
                     Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlue")!) {
-                        Label("App Source Code", systemImage: "location.app")
+                        Label("应用源码", systemImage: "location.app")
                     }
 
                     Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlueKit")!) {
-                        Label("Client Source Code", systemImage: "apple.terminal")
+                        Label("客户端源码", systemImage: "apple.terminal")
                     }
                 } header: {
-                    Text("About")
+                    Text("关于")
                 }
 
                 Section {
                     Link(destination: URL(string: "https://apps.apple.com/qa/developer/mark-schmidt/id1502505700")!) {
-                        Label("My Other Apps", systemImage: "storefront")
+                        Label("我的其他应用", systemImage: "storefront")
                     }
                 } header: {
-                    Text("Shameless Self Promotion")
+                    Text("推荐")
                 } footer: {
                     let link = "[Mark Schmidt](https://markschmidt.io)"
                     if let mailLink = try? AttributedString(markdown: "Created by \(link)") {
@@ -318,23 +324,41 @@ struct SettingsView: View {
                     }
                 }
             }
-            .navigationTitle("Settings")
+            .confirmationDialog("退出登录？", isPresented: Binding(
+                get: { pendingLogout != nil },
+                set: { if !$0 { pendingLogout = nil } }
+            ), titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    if let acc = pendingLogout { logout(acc) }
+                    pendingLogout = nil
+                }
+                Button("取消", role: .cancel) { pendingLogout = nil }
+            } message: {
+                Text("将删除该账号及其车辆数据，并从钥匙串清除登录凭证。")
+            }
+            // 设计系统：页面用画布底色，分组行用卡片面色，去掉系统默认的背景与分隔涂层。
+            .scrollContentBackground(.hidden)
+            .background(DSColor.canvas)
+            .listRowBackground(DSColor.surface)
+            .listRowSeparatorTint(DSColor.separator)
+            .tint(DSColor.accent)
+            .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }
             }
         }
-        .alert("Clear All Data", isPresented: $showingClearDataAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Clear All", role: .destructive) {
+        .alert("清除所有数据", isPresented: $showingClearDataAlert) {
+            Button("取消", role: .cancel) {}
+            Button("全部清除", role: .destructive) {
                 clearAllData()
             }
         } message: {
             Text(
-                "This will permanently delete all accounts, vehicles, debug " +
+                "这将永久删除所有账号、车辆、调试" +
                     "configurations, and other app data. This action cannot be undone.",
             )
         }
@@ -344,6 +368,12 @@ struct SettingsView: View {
         .sheet(isPresented: $showingExportSheet) {
             DebugExportSheet(accounts: accounts, appSettings: appSettings, modelContext: modelContext)
         }
+    }
+
+    @State private var pendingLogout: BBAccount?
+
+    private func logout(_ account: BBAccount) {
+        BBAccount.removeAccount(account, modelContext: modelContext)
     }
 
     private func deleteAccounts(offsets: IndexSet) {
@@ -453,7 +483,7 @@ private struct DebugExportSheet: View {
                     VStack(spacing: 16) {
                         ProgressView()
                             .scaleEffect(1.5)
-                        Text("Generating export...")
+                        Text("正在生成导出…")
                             .foregroundColor(.secondary)
                     }
                 } else {
@@ -466,17 +496,17 @@ private struct DebugExportSheet: View {
                     }
                 }
             }
-            .navigationTitle("Debug Export")
+            .navigationTitle("调试导出")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }
                 if exportData != nil {
                     ToolbarItem(placement: .principal) {
-                        Picker("Export Mode", selection: $exportMode) {
+                        Picker("导出模式", selection: $exportMode) {
                             ForEach(ExportMode.allCases, id: \.self) { mode in
                                 Text(mode.rawValue).tag(mode)
                             }
@@ -518,10 +548,10 @@ private struct LiveActivitiesInfoSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     // Header
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("Live Activities", systemImage: "bolt.fill")
+                        Label("实时活动", systemImage: "bolt.fill")
                             .font(.title2)
                             .fontWeight(.bold)
-                        Text("Beta Feature")
+                        Text("测试功能")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -530,7 +560,7 @@ private struct LiveActivitiesInfoSheet: View {
 
                     // What it does
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("What it does")
+                        Text("功能说明")
                             .font(.headline)
                         Text(
                             "When enabled, BetterBlue will display a Live Activity on your " +
@@ -543,10 +573,10 @@ private struct LiveActivitiesInfoSheet: View {
 
                     // How it works
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("How it works")
+                        Text("工作原理")
                             .font(.headline)
                         Text(
-                            "To keep the Live Activity updated, BetterBlue registers your " +
+                            "为了让实时活动保持更新，应用会注册" +
                             "device with a lightweight backend service that periodically " +
                             "sends silent push notifications to wake the app and refresh " +
                             "the charging status."
@@ -555,9 +585,9 @@ private struct LiveActivitiesInfoSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Why Beta?").font(.headline)
+                        Text("为何是测试版？").font(.headline)
                         Text(
-                            "Live Activities are considered a Beta feature for now. " +
+                            "实时活动目前为测试功能。" +
                             "Supporting push notifications in this way requires paying for " +
                             "cloud server time. If this feature ends up being too expensive " +
                             "to maintain, I will likely disable it."
@@ -567,7 +597,7 @@ private struct LiveActivitiesInfoSheet: View {
 
                     // Privacy section
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Your Privacy", systemImage: "lock.shield.fill")
+                        Label("隐私", systemImage: "lock.shield.fill")
                             .font(.headline)
                             .foregroundColor(.green)
 
@@ -586,21 +616,21 @@ private struct LiveActivitiesInfoSheet: View {
                             )
                             PrivacyBullet(
                                 icon: "checkmark.circle.fill",
-                                text: "Tokens are automatically deleted after 8 hours"
+                                text: "令牌会在 8 小时后自动删除"
                             )
                         }
                     }
                     .padding()
-                    .background(Color.green.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .background(DSColor.success.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
 
                     // Open source
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Open Source")
+                        Text("开源")
                             .font(.headline)
                         Text(
-                            "The backend service is fully open source. You can review " +
-                            "exactly what data is collected and how it's used."
+                            "后端服务完全开源，你可以查看" +
+                            "数据如何收集、如何使用。"
                         )
                         .foregroundColor(.secondary)
 
@@ -609,13 +639,13 @@ private struct LiveActivitiesInfoSheet: View {
                                 UIApplication.shared.open(url)
                             }
                         } label: {
-                            Text("View Backend Source Code")
+                            Text("查看后端源码")
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Color.blue)
-                                .foregroundColor(.white)
+                                .background(DSColor.accent)
+                                .foregroundColor(DSColor.textOnAccent)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -625,11 +655,11 @@ private struct LiveActivitiesInfoSheet: View {
                 }
                 .padding()
             }
-            .navigationTitle("About Live Activities")
+            .navigationTitle("关于实时活动")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }

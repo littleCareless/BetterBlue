@@ -48,9 +48,9 @@ struct WidgetStatusDebugView: View {
 
     var body: some View {
         Form {
-            Section("Preview") {
+            Section("预览") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Hyundai IONIQ 5")
+                    Text("现代 IONIQ 5")
                         .font(isSmall ? .caption : .headline)
                         .fontWeight(.bold)
                         .foregroundStyle(.white)
@@ -76,15 +76,15 @@ struct WidgetStatusDebugView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
 
-            Section("Vehicle") {
-                Picker("Fuel", selection: $isPHEV) {
+            Section("车辆") {
+                Picker("燃料", selection: $isPHEV) {
                     Text("EV").tag(false)
-                    Text("PHEV").tag(true)
+                    Text("插电混动").tag(true)
                 }
                 .pickerStyle(.segmented)
-                Toggle("Small (2×2) layout", isOn: $isSmall)
-                Toggle("Charging", isOn: $isCharging)
-                Toggle("Locked", isOn: $locked)
+                Toggle("小号（2×2）布局", isOn: $isSmall)
+                Toggle("充电中", isOn: $isCharging)
+                Toggle("已上锁", isOn: $locked)
                 Toggle("Climate on", isOn: $climateOn)
                 Toggle("Show EV %", isOn: $showEVPercent)
                 if isPHEV {

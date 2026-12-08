@@ -48,9 +48,9 @@ struct SeatHeatControl: View {
                         HStack(spacing: 4) {
                             ForEach(0..<3) { index in
                                 Rectangle()
-                                    .fill(level > index ? activeColor : Color.gray.opacity(0.3))
+                                    .fill(level > index ? activeColor : DSColor.surfaceSunken)
                                     .frame(width: 5, height: 12)
-                                    .cornerRadius(1.5)
+                                    .clipShape(Capsule())
                             }
                         }
                     }
@@ -66,9 +66,9 @@ struct SeatHeatControl: View {
             .animation(.easeInOut(duration: 0.2), value: cooling)
 
             // Segmented picker for mode selection
-            Picker("Mode", selection: $cooling) {
-                Text("Heat").tag(false)
-                Text("Cool").tag(true)
+            Picker("模式", selection: $cooling) {
+                Text("加热").tag(false)
+                Text("通风").tag(true)
             }
             .pickerStyle(.segmented)
             .tint(cooling ? .blue : .orange)

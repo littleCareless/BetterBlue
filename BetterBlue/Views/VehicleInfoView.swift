@@ -36,7 +36,7 @@ struct VehicleInfoView: View {
                 showingCopiedMessage: $showingCopiedMessage
             )
             
-            Section("Custom Name") {
+            Section("自定义名称") {
                 TextField("Vehicle Name", text: $customName)
                     .autocapitalization(.words)
                     .onChange(of: customName) { _, newValue in
@@ -53,7 +53,7 @@ struct VehicleInfoView: View {
             
             
             if let account = bbVehicle.account {
-                Section("Account Info") {
+                Section("账号信息") {
                     NavigationLink(account.username, destination: AccountInfoView(
                         account: account,
                     ))
@@ -71,8 +71,8 @@ struct VehicleInfoView: View {
 
             // EV Settings (only for electric vehicles)
             if bbVehicle.fuelType.hasElectricCapability {
-                Section("EV Settings") {
-                    Picker("Charge Port Type", selection: Binding(
+                Section("电动车设置") {
+                    Picker("充电口类型", selection: Binding(
                         get: { bbVehicle.chargePortType },
                         set: { newValue in
                             bbVehicle.chargePortType = newValue
@@ -86,7 +86,7 @@ struct VehicleInfoView: View {
 
                     NavigationLink(destination: ChargeLimitSettingsContent(vehicle: bbVehicle)) {
                         HStack {
-                            Text("Charge Limits")
+                            Text("充电上限")
                             Spacer()
                             if let evStatus = bbVehicle.evStatus,
                                let acTarget = evStatus.targetSocAC,
@@ -101,7 +101,7 @@ struct VehicleInfoView: View {
                     if bbVehicle.showsChargingSchedule {
                         NavigationLink(destination: ChargingScheduleContent(vehicle: bbVehicle)) {
                             HStack {
-                                Text("Charging Schedule")
+                                Text("充电计划")
                                 Spacer()
                                 if let schedule = bbVehicle.evStatus?.chargingSchedule, schedule.offPeakEnabled {
                                     let window = schedule.offPeakWindow
@@ -117,13 +117,13 @@ struct VehicleInfoView: View {
 
             // Fake Vehicle Configuration (only for fake vehicles)
             if let account = bbVehicle.account, account.brandEnum == .fake {
-                Section("Fake Vehicle Configuration") {
-                    NavigationLink("Configure Vehicle", destination: FakeVehicleDetailView(vehicle: bbVehicle))
+                Section("模拟车辆配置") {
+                    NavigationLink("配置车辆", destination: FakeVehicleDetailView(vehicle: bbVehicle))
                 }
             }
 
             #if DEBUG
-            Toggle("Debug Live Activity", isOn: Binding(
+            Toggle("实时活动调试", isOn: Binding(
                 get: { bbVehicle.debugLiveActivity },
                 set: { newValue in
                     bbVehicle.debugLiveActivity = newValue
@@ -135,21 +135,21 @@ struct VehicleInfoView: View {
             #endif
 
         }
-        .navigationTitle("Vehicle Info")
+        .navigationTitle("车辆信息")
         .navigationBarTitleDisplayMode(.inline)
         .overlay(alignment: .top) {
             if showingCopiedMessage {
-                Text("VIN copied to clipboard")
+                Text("VIN 已复制")
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(Color.black.opacity(0.8))
                     .foregroundColor(.white)
-                    .cornerRadius(8)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
                     .transition(.opacity.combined(with: .move(edge: .top)))
                     .zIndex(1)
             }
         }
-        .navigationTitle("Vehicle Info")
+        .navigationTitle("车辆信息")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             customName = bbVehicle.customName ?? ""

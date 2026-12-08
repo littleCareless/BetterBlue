@@ -217,7 +217,7 @@ struct MFAMethodPickerView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             } header: {
-                Text("Verification Required")
+                Text("需要验证")
             }
 
             Section {
@@ -229,7 +229,7 @@ struct MFAMethodPickerView: View {
                             Image(systemName: "message.fill")
                                 .foregroundColor(.green)
                             VStack(alignment: .leading) {
-                                Text("Text Message (SMS)")
+                                Text("短信验证码")
                                     .foregroundColor(.primary)
                                 Text(phone)
                                     .font(.caption)
@@ -247,7 +247,7 @@ struct MFAMethodPickerView: View {
                             Image(systemName: "envelope.fill")
                                 .foregroundColor(.blue)
                             VStack(alignment: .leading) {
-                                Text("Email")
+                                Text("邮箱")
                                     .foregroundColor(.primary)
                                 Text(email)
                                     .font(.caption)
@@ -257,7 +257,7 @@ struct MFAMethodPickerView: View {
                     }
                 }
             } header: {
-                Text("Send Code To")
+                Text("发送验证码至")
             }
 
             if let actionError = state.actionError {
@@ -266,11 +266,11 @@ struct MFAMethodPickerView: View {
                 }
             }
         }
-        .navigationTitle("Verify Account")
+        .navigationTitle("验证账号")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button("取消") {
                     state.cancel()
                 }
             }
@@ -302,7 +302,7 @@ struct MFAVerificationView: View {
                     }
                     .disabled(state.isVerifying)
             } header: {
-                Text("Enter Code")
+                Text("输入验证码")
             }
 
             Section {
@@ -313,7 +313,7 @@ struct MFAVerificationView: View {
                 } label: {
                     HStack {
                         Image(systemName: "arrow.clockwise")
-                        Text("Resend Code")
+                        Text("重新发送")
                         if state.isResendingCode {
                             Spacer()
                             ProgressView()
@@ -329,13 +329,13 @@ struct MFAVerificationView: View {
                 }
             }
         }
-        .navigationTitle("Enter Code")
+        .navigationTitle("输入验证码")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(!state.canChangeMethod)
         .toolbar {
             if !state.canChangeMethod {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button("取消") {
                         state.cancel()
                     }
                 }
@@ -347,7 +347,7 @@ struct MFAVerificationView: View {
                     if state.isVerifying {
                         ProgressView()
                     } else {
-                        Text("Verify")
+                        Text("验证")
                     }
                 }
                 .disabled(state.code.isEmpty || state.isVerifying)

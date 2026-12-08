@@ -26,6 +26,7 @@ struct MainView: View {
     /// capture, etc.) that unmount the empty-state view via the
     /// 0xdead10cc guard below (issue #59).
     @State private var showingAddAccount = false
+    /// 调试：-AutoOpenAddAccount 启动即打开添加账号（用于验证 UI 流程）
     /// Same hoisting reason as `showingAddAccount`.
     @State private var showingTroubleshooting = false
     /// Tag printed on first init + on key events so we can tell if
@@ -96,6 +97,73 @@ struct MainView: View {
 
     // MARK: - Map Centering Logic
 
+    /// 调试：创建假账号与一台电动车，供模拟器冒烟测试使用。
+    /// 只在 `-SeedFakeAccount` 启动参数下调用，且已有账号时不做任何事。
+    @MainActor
+    private func seedFakeAccountForDebug() async {
+        let existing = (try? modelContext.fetch(FetchDescriptor<BBAccount>())) ?? []
+        NSLog("%@", "[SeedFakeAccount] start existing=\(existing.count)")
+        guard existing.isEmpty else { return }
+        let account = BBAccount(
+            username: "testaccount@betterblue.com",
+            password: "betterblue",
+            refreshToken: "",
+            pin: "",
+            brand: .fake,
+            region: .usa
+        )
+        modelContext.insert(account)
+        let vehicle = BBVehicle(from: Vehicle(
+            vin: "KNAFAKE0000000001",
+            regId: "FAKE001",
+            model: "Kia EV6",
+            accountId: account.id,
+            fuelType: .electric,
+            generation: 3,
+            odometer: Distance(length: 21_000, units: .kilometers)
+        ))
+        // 预置一份合理的车况，让 -OpenPage 冒烟测试能看到真实数值
+        // （假客户端读取车辆自身保存的状态，而不是凭空生成）。
+        vehicle.evStatus = VehicleStatus.EVStatus(
+            charging: false,
+            chargeSpeed: 0,
+            evRange: VehicleStatus.FuelRange(
+                range: Distance(length: 412, units: .kilometers),
+                percentage: 78
+            ),
+            plugType: .unplugged,
+            chargeTime: .seconds(0),
+            targetSocAC: 90,
+            targetSocDC: 90
+        )
+        vehicle.lockStatus = .locked
+        vehicle.climateStatus = VehicleStatus.ClimateStatus(
+            defrostOn: false,
+            airControlOn: true,
+            steeringWheelHeatingOn: false,
+            temperature: Temperature(value: 22, units: .celsius)
+        )
+        vehicle.doorOpen = VehicleStatus.DoorStatus(
+            frontLeft: false, frontRight: false, backLeft: false, backRight: false
+        )
+        vehicle.trunkOpen = false
+        vehicle.hoodOpen = false
+        vehicle.tirePressureWarning = VehicleStatus.TirePressureWarning(
+            frontLeft: false, frontRight: false, rearLeft: false, rearRight: false, all: false
+        )
+        vehicle.location = VehicleStatus.Location(latitude: 31.2304, longitude: 121.4737)
+        vehicle.battery12V = 82
+        vehicle.syncDate = Date()
+        vehicle.lastUpdated = Date()
+        modelContext.insert(vehicle)
+        vehicle.account = account
+        try? modelContext.save()
+        try? await account.initialize(modelContext: modelContext)
+        try? await account.loadVehicles(modelContext: modelContext)
+        try? await account.fetchAndUpdateVehicleStatus(for: vehicle, modelContext: modelContext)
+        NSLog("%@", "[SeedFakeAccount] seeded \(account.username) / \(vehicle.vin) exists=\((try? modelContext.fetchCount(FetchDescriptor<BBAccount>())) ?? -1)")
+    }
+
     /// Centralized map centering configuration
     private enum MapCenteringConfig {
         static let defaultSpan = MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)
@@ -141,6 +209,43 @@ struct MainView: View {
                 }
             }
             .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("-AutoOpenAddAccount") { showingAddAccount = true }
+            // 调试：-SeedFakeAccount 在没有账号时写入一个假账号与车辆，
+            // 用于 -OpenPage 冒烟测试（与 -OpenPage 一样属于调试启动参数）。
+            if ProcessInfo.processInfo.arguments.contains("-SeedFakeAccount") {
+                NSLog("%@", "[SeedFakeAccount] requested, args=\(ProcessInfo.processInfo.arguments)")
+                Task { await seedFakeAccountForDebug() }
+            }
+            // 调试：-OpenPage status|autocare|userset|noti|reservation|more 直接打开页面做静态验证
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-OpenPage"),
+               idx + 1 < ProcessInfo.processInfo.arguments.count,
+               let acct = (try? modelContext.fetch(FetchDescriptor<BBAccount>()))?.first,
+               let veh = acct.safeVehicles.first {
+                NSLog("%@", "[OpenPage] acct=\(acct.username) vehicles=\(acct.safeVehicles.count) page=\(ProcessInfo.processInfo.arguments[idx + 1])")
+                switch ProcessInfo.processInfo.arguments[idx + 1] {
+                case "status": sheetPresentation.show(.vehicleStatus(vehicle: veh))
+                case "autocare": sheetPresentation.show(.autoCare(vehicle: veh))
+                case "nccw": sheetPresentation.show(.nccwTest(vehicle: veh))
+                case "userset": sheetPresentation.show(.userSettings(vehicle: veh))
+                case "noti": sheetPresentation.show(.more(vehicle: veh))
+                case "reservation": sheetPresentation.show(.engineReservation(vehicle: veh))
+                case "more": sheetPresentation.show(.more(vehicle: veh))
+                case "map": sheetPresentation.show(.vehicleMap(vehicle: veh))
+                case "settings": sheetPresentation.show(.settings)
+                case "scene": sheetPresentation.show(.scenePoC(vehicle: veh))
+                default: break
+                }
+            }
+            }
+            // 中国区账号：确保公制单位（公里/摄氏度）
+            if let accounts = try? modelContext.fetch(FetchDescriptor<BBAccount>()),
+               accounts.contains(where: { $0.brand == "kia" && $0.region == "CN" }) {
+                AppSettings.shared.preferredDistanceUnit = .kilometers
+                if AppSettings.shared.preferredTemperatureUnit == .fahrenheit {
+                    AppSettings.shared.preferredTemperatureUnit = .celsius
+                }
+            }
                 BBLogger.info(.app, "[SVI-\(instanceTag)] MainView .onAppear (idx=\(selectedVehicleIndex), count=\(displayedVehicles.count))")
                 applyMinimumWindowSize()
                 // Center the map on the current vehicle. Pure
@@ -253,6 +358,26 @@ struct MainView: View {
         !accounts.isEmpty && !displayedVehicles.isEmpty && lastError == nil
     }
 
+    /// The page behind the vehicle sheet. The vehicle screen is no
+    /// longer a map with a panel floating over it: it is a dark page with
+    /// the car at the top and its controls below. The map still exists —
+    /// 车辆位置, opened from the sheet's 导航 action — but it is a place
+    /// the user goes to, not the surface they live on.
+    @ViewBuilder
+    private var pageBackground: some View {
+        ZStack(alignment: .top) {
+            DSColor.canvas
+            RadialGradient(
+                colors: [DSColor.accent.opacity(0.12), DSColor.canvas.opacity(0)],
+                center: .top,
+                startRadius: 0,
+                endRadius: 520
+            )
+            .frame(height: 560)
+        }
+        .ignoresSafeArea()
+    }
+
     /// The map under the vehicle sheet (the sheet itself is layered
     /// on in `mainContent`).
     @ViewBuilder
@@ -316,7 +441,7 @@ struct MainView: View {
         HStack(spacing: 8) {
             Image(systemName: "location.slash.fill")
                 .foregroundStyle(.orange)
-            Text("No location received from \(vehicle.displayName)")
+            Text("未收到 \(vehicle.displayName) 的位置")
                 .font(.footnote)
                 .fontWeight(.medium)
         }
@@ -445,7 +570,7 @@ struct MainView: View {
                     AddAccountView()
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
-                                Button("Cancel") { showingAddAccount = false }
+                                Button("取消") { showingAddAccount = false }
                             }
                         }
                 }
@@ -458,7 +583,7 @@ struct MainView: View {
                     TroubleshootingView()
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
-                                Button("Done") { showingTroubleshooting = false }
+                                Button("完成") { showingTroubleshooting = false }
                             }
                         }
                 }
@@ -501,7 +626,7 @@ struct MainView: View {
                 VehicleInfoView(bbVehicle: vehicle)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
@@ -510,7 +635,7 @@ struct MainView: View {
                 AccountInfoView(account: account)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
@@ -519,18 +644,18 @@ struct MainView: View {
                 HTTPLogView(accountId: account.id, transition: nil)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
         case .vehicleConfiguration(let vehicle):
             NavigationView {
                 FakeVehicleDetailView(vehicle: vehicle)
-                    .navigationTitle("Configure Vehicle")
+                    .navigationTitle("配置车辆")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
@@ -539,7 +664,7 @@ struct MainView: View {
                 TripDetailsView(bbVehicle: vehicle)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
@@ -548,7 +673,7 @@ struct MainView: View {
                 SurroundViewMonitorView(bbVehicle: vehicle)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("Done") { sheetPresentation.dismiss() }
+                            Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
@@ -558,6 +683,90 @@ struct MainView: View {
             ChargeLimitSettingsSheet(vehicle: vehicle)
         case .chargingSchedule(let vehicle):
             ChargingScheduleSheet(vehicle: vehicle)
+        case .vehicleStatus(let vehicle):
+            NavigationView {
+                VehicleStatusDetailView(vehicle: vehicle)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+        case .nccwTest(let vehicle):
+            NavigationView {
+                KiaNccwWebView(vehicle: vehicle)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+        case .autoCare(let vehicle):
+            NavigationView {
+                AutoCareView(vehicle: vehicle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+        case .engineReservation(let vehicle):
+            NavigationView {
+                EngineReservationView(vehicle: vehicle)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+        case .more(let vehicle):
+            NavigationView {
+                MoreView(vehicle: vehicle)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+        case .vehicleMap(let vehicle):
+            NavigationView {
+                VehicleMapSheet(vehicle: vehicle)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+        case .settings:
+            // SettingsView 自带导航容器与"完成"按钮，这里不再包一层。
+            SettingsView()
+        case .scenePoC(let vehicle):
+            NavigationView {
+                VehicleSceneView(vehicle: vehicle)
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle("车辆 3D")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+        case .userSettings(let vehicle):
+            NavigationView {
+                KiaCpwWebView(vehicle: vehicle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("完成") { sheetPresentation.dismiss() }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
         }
     }
 
@@ -588,9 +797,8 @@ struct MainView: View {
                         onRetry: { await loadVehiclesForAllAccounts() },
                     )
                 } else {
-                    // Same condition as `showsVehicles`, which layers
-                    // the vehicle sheet over this map.
-                    vehicleMap
+                    // 车辆页面：整页深色背景 + 车模与操作，不再以地图为底。
+                    pageBackground
                 }
         }
     }
@@ -643,7 +851,7 @@ private struct SettingsButton: View {
 /// button where that one floats, and like it gets out of the way of a
 /// vehicle sheet rising over it. (Where the settings button is the
 /// toolbar's, so is this — see `navigationContent`.)
-private struct RecenterButton: View {
+struct RecenterButton: View {
     static let systemImage = "scope"
     static let label: LocalizedStringKey = "Center on Vehicle"
     /// Gap between the settings button and this one. (The pager's

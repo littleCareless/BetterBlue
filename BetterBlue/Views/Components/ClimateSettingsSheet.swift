@@ -45,7 +45,7 @@ struct ClimateSettingsSheet: View {
             .tabViewStyle(.tabBarOnly)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }
@@ -58,7 +58,7 @@ struct ClimateSettingsSheet: View {
                         // shorter and clearer than the literal "New".
                         Image(systemName: "plus")
                     }
-                    .accessibilityLabel("New Preset")
+                    .accessibilityLabel("新预设")
                 }
                 if vehicle.generation < 3 {
                     ToolbarItem(placement: .navigationBarTrailing) {
@@ -67,11 +67,11 @@ struct ClimateSettingsSheet: View {
                         } label: {
                             Image(systemName: "gearshape")
                         }
-                        .accessibilityLabel("Climate Settings")
+                        .accessibilityLabel("空调设定")
                     }
                 }
             }
-            .navigationTitle("Climate Settings")
+            .navigationTitle("空调设定")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showingClimateConfig) {
                 ClimateSettingsConfigSheet(bbVehicle: vehicle)

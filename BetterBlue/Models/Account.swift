@@ -59,22 +59,44 @@ class BBAccount {
             if let cached = cachedAuthToken {
                 return cached
             }
-            // Try to deserialize from persisted storage
-            guard let serialized = serializedAuthToken,
-                  let data = serialized.data(using: .utf8),
-                  let token = try? JSONDecoder().decode(AuthToken.self, from: data) else {
-                return nil
+            // 优先 Keychain
+            if let serialized = KeychainTokenStore.load(account: id.uuidString),
+               let data = serialized.data(using: .utf8),
+               let token = try? JSONDecoder().decode(AuthToken.self, from: data) {
+                cachedAuthToken = token
+                return token
             }
-            cachedAuthToken = token
-            return token
+            // 一次性迁移：旧版本明文存在 SwiftData 列中
+            if let legacy = serializedAuthToken,
+               let data = legacy.data(using: .utf8),
+               let token = try? JSONDecoder().decode(AuthToken.self, from: data) {
+                if KeychainTokenStore.saveVerified(legacy, account: id.uuidString) {
+                    serializedAuthToken = nil      // 确认写入成功才清明文
+                    try? modelContext?.save()
+                }
+                cachedAuthToken = token
+                return token
+            }
+            return nil
         }
         set {
             cachedAuthToken = newValue
             if let token = newValue,
                let data = try? JSONEncoder().encode(token),
                let serialized = String(data: data, encoding: .utf8) {
-                serializedAuthToken = serialized
+                let saved = KeychainTokenStore.saveVerified(serialized, account: id.uuidString)
+                if saved {
+                    if serializedAuthToken != nil {
+                        serializedAuthToken = nil      // Keychain 确认写成功后才清明文
+                        try? modelContext?.save()
+                    }
+                } else {
+                    // Keychain 不可用：退回明文列，保证登录态不丢（并在日志留证）
+                    NSLog("%@", "[Keychain] authToken save failed → fallback to SwiftData")
+                    serializedAuthToken = serialized
+                }
             } else {
+                KeychainTokenStore.delete(account: id.uuidString)
                 serializedAuthToken = nil
             }
         }
@@ -105,6 +127,254 @@ class BBAccount {
     /// duplicate (see `cleanupDuplicateAccounts`).
     var loginKey: String {
         Self.loginKey(brand: brandEnum, region: regionEnum, username: username)
+    }
+
+    /// 请求中国区短信验证码（供 AddAccountView 的"发送验证码"按钮调用）
+    @MainActor
+    static func requestSMSCode(brand: Brand, region: Region, phone: String,
+                               modelContext: ModelContext) async throws {
+        let cfg = APIClientFactoryConfiguration(
+            region: region, brand: brand, username: phone, password: "",
+            refreshToken: nil, pin: "", accountId: UUID(), modelContext: modelContext,
+            logSink: nil, rememberMeToken: nil, deviceId: nil, onRememberMeTokenRotated: nil)
+        let client = createAPIClient(configuration: cfg)
+        if let china = client as? KiaChinaAPIClient {
+            try await china.requestSMSCode(phone: phone)
+        }
+    }
+
+    /// 中国区 WebView 登录：注入 token（写 serializedAuthToken），之后 initialize 会复用不再登录
+    func injectWebAuthToken(_ token: AuthToken) {
+        self.authToken = token
+        self.refreshToken = token.refreshToken
+    }
+
+    /// 供 WebView 登录构造 China client（用完即弃，仅取 URL/换 token）
+    /// 注意：不能用 App 层 createAPIClient —— 它返回 CachedAPIClient 包装，
+    /// as? KiaChinaAPIClient 会失败；必须直接用 Kit 工厂拿裸 client。
+    @MainActor
+    func makeChinaClient(modelContext: ModelContext) -> KiaChinaAPIClient? {
+        let cfg = APIClientConfiguration(
+            region: .china, brand: .kia, username: username, password: password,
+            refreshToken: nil, pin: pin, accountId: id,
+            logSink: nil, rememberMeToken: nil, redactPII: true,
+            deviceId: deviceId, onRememberMeTokenRotated: nil)
+        return try? createBetterBlueKitAPIClient(configuration: cfg) as? KiaChinaAPIClient
+    }
+
+    /// 中国区：驾驶历史（周期汇总）
+    @MainActor
+    func fetchChinaDriveHistoryFor(vin: String, periodTarget: Int = 1) async -> [String: Any] {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return [:] }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        return (try? await api.fetchChinaDriveHistory(for: v, authToken: token, periodTarget: periodTarget)) ?? [:]
+    }
+
+    /// 中国区：车辆唤醒（最佳努力，不抛错）
+    @MainActor
+    func chinaPrewakeup(vin: String) async {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        await api.prewakeup(for: v, authToken: token)
+    }
+
+    /// 中国区：月度驾驶报告
+    @MainActor
+    func fetchChinaMonthlyReport(vin: String, month: String) async -> [String: Any]? {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return nil }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        return await api.fetchMonthlyReport(for: v, authToken: token, month: month)
+    }
+
+    /// 中国区：行程汇总
+    @MainActor
+    func fetchChinaTripsRawFor(vin: String, periodType: Int, month: String, day: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return [:] }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        return (try? await api.fetchChinaTripsRaw(for: v, authToken: token,
+            periodType: periodType, month: month, day: day)) ?? [:]
+    }
+
+    /// 读取用户设定（含版本与文件名，供写回使用）
+    @MainActor
+    func fetchChinaUserSetupEntry(vehicleId: String)
+        async -> (values: [String: Any], version: String, fileName: String, pending: [String: Any])? {
+        guard let api = chinaAPI, let t = authToken else { return nil }
+        var token = t
+        if !(await api.cpwPreflight(vehicleId: vehicleId, authToken: token)),
+           let fresh = try? await api.refresh(authToken: token) {
+            self.authToken = fresh
+            token = fresh
+        }
+        return await api.cpwProfileEntry(vehicleId: vehicleId, authToken: token)
+    }
+
+    /// 写回用户设定（1.0 扁平格式）
+    @MainActor
+    func saveChinaUserSetup(vehicleId: String, values: [String: Any],
+                            metaDataVersion: String, fileName: String) async -> (Bool, String) {
+        guard let api = chinaAPI, let t = authToken else { return (false, "账号未就绪") }
+        var token = t
+        if !(await api.cpwPreflight(vehicleId: vehicleId, authToken: token)),
+           let fresh = try? await api.refresh(authToken: token) {
+            self.authToken = fresh
+            token = fresh
+        }
+        let r = await api.saveCPWSetup(vehicleId: vehicleId, authToken: token,
+                                       values: values, metaDataVersion: metaDataVersion,
+                                       fileName: fileName)
+        return (r.ok, r.message)
+    }
+
+    /// 读取车辆已保存的用户设定（键名为官方 setting.* 键）
+    @MainActor
+    func fetchChinaUserSetup(vehicleId: String) async -> [String: Any]? {
+        guard let api = chinaAPI, let t = authToken else { return nil }
+        var token = t
+        if !(await api.cpwPreflight(vehicleId: vehicleId, authToken: token)),
+           let fresh = try? await api.refresh(authToken: token) {
+            self.authToken = fresh
+            token = fresh
+        }
+        return await api.fetchCPWSetup(vehicleId: vehicleId, authToken: token)
+    }
+
+    /// CPW（用户设定）专用：预检通过才返回 token；失败强制刷新一次再检。
+    /// 避免把失效 token 交给 H5 导致首屏 profile 5003/4011 → 白屏。
+    @MainActor
+    func webTokenForCPW(vehicleId: String) async -> String? {
+        NSLog("%@", "[CPWToken] api=\(chinaAPI != nil) token=\(authToken != nil) pin=\(pin.isEmpty ? "empty" : "set")")
+        guard let api = chinaAPI, let current = authToken else { return nil }
+        let bare = { (t: AuthToken) in t.accessToken.replacingOccurrences(of: "Bearer ", with: "") }
+        let ok1 = await api.cpwPreflight(vehicleId: vehicleId, authToken: current)
+        NSLog("%@", "[CPWToken] preflight(current)=\(ok1) tokenLen=\(current.accessToken.count) rtLen=\(current.refreshToken.count)")
+        if ok1 { return bare(current) }
+        // 强制刷新一次
+        do {
+            let fresh = try await api.refresh(authToken: current)
+            self.authToken = fresh
+            self.refreshToken = fresh.refreshToken
+            try? modelContext?.save()
+            let ok2 = await api.cpwPreflight(vehicleId: vehicleId, authToken: fresh)
+            NSLog("%@", "[CPWToken] afterRefresh ok=\(ok2) tokenLen=\(fresh.accessToken.count)")
+            if ok2 { return bare(fresh) }
+        } catch {
+            NSLog("%@", "[CPWToken] refresh failed: \(error.localizedDescription)")
+        }
+        return nil
+    }
+
+    /// 供内嵌官方 H5 页使用的裸 accessToken（会先确保 token 有效）
+    @MainActor
+    func currentAccessTokenForWeb() async -> String? {
+        if let t = authToken, t.isValid {
+            return t.accessToken.replacingOccurrences(of: "Bearer ", with: "")
+        }
+        // token 过期：先刷新，否则 H5 内嵌的旧 token 会被网关判为 expired
+        if let rt = authToken?.refreshToken, !rt.isEmpty,
+           let chinaAPI,
+           let fresh = try? await chinaAPI.refresh(authToken: AuthToken(
+               accessToken: "", refreshToken: rt, expiresAt: .distantPast)) {
+            self.authToken = fresh
+            self.refreshToken = fresh.refreshToken
+            try? await MainActor.run { try self.modelContextForMFA?.save() }
+            return fresh.accessToken.replacingOccurrences(of: "Bearer ", with: "")
+        }
+        return authToken?.accessToken.replacingOccurrences(of: "Bearer ", with: "")
+    }
+
+    /// 中国区：读取提醒设置
+    @MainActor
+    func fetchChinaPushSettings() async -> [String: Any]? {
+        guard let api = chinaAPI, let token = self.authToken else { return nil }
+        return try? await api.fetchPushNotificationSettings(authToken: token)
+    }
+
+    /// 中国区：保存提醒设置
+    @MainActor
+    func saveChinaPushSettings(_ settings: [String: Any]) async throws {
+        guard let api = chinaAPI, let token = self.authToken else {
+            throw APIError(message: "账号未就绪")
+        }
+        try await api.savePushNotificationSettings(settings, authToken: token)
+    }
+
+    /// 中国区：把本机 APNs token 注册到推送通道（iOS 专用 appId + pushType=APNS）
+    @MainActor
+    func registerChinaAPNs(token: String) async {
+        guard let api = chinaAPI, let auth = self.authToken else { return }
+        do {
+            let did = try await api.registerAPNs(apnsToken: token, authToken: auth)
+            BBLogger.info(.push, "China APNs registered deviceId=\(did.prefix(8))")
+        } catch {
+            BBLogger.error(.push, "China APNs register failed: \(error)")
+        }
+    }
+
+    /// 中国区：读取预约启动
+    @MainActor
+    func fetchChinaEngineReservation(vin: String) async -> [String: Any]? {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return nil }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        return try? await api.fetchEngineReservation(for: v, authToken: token)
+    }
+
+    /// 中国区：设置预约启动
+    @MainActor
+    func setChinaEngineReservation(vin: String, date: Date, temperature: Double,
+                                   durationMinutes: Int, defrost: Bool) async throws {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else {
+            throw APIError(message: "账号未就绪")
+        }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        try await api.setEngineReservation(for: v, authToken: token, date: date,
+            temperatureCelsius: temperature, durationMinutes: durationMinutes, defrost: defrost)
+    }
+
+    /// 中国区：取消预约启动
+    @MainActor
+    func cancelChinaEngineReservation(vin: String) async throws {
+        guard let api = chinaAPI, let token = self.authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else {
+            throw APIError(message: "账号未就绪")
+        }
+        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
+            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+        try await api.cancelEngineReservation(for: v, authToken: token)
+    }
+
+    /// 中国区：取原始车辆状态（Auto Care 等页面用）
+    @MainActor
+    func fetchChinaRawStatus(vin: String, modelContext: ModelContext) async -> [String: Any]? {
+        guard let api = chinaAPI, let token = self.authToken else { return nil }
+        guard let bbVehicle = safeVehicles.first(where: { $0.vin == vin }) else { return nil }
+        let vehicle = (try? bbVehicle.liveVehicle()) ?? Vehicle(
+            vin: bbVehicle.vin, regId: bbVehicle.regId, model: bbVehicle.model,
+            accountId: id, fuelType: bbVehicle.fuelType, generation: bbVehicle.generation,
+            odometer: bbVehicle.odometer)
+        return try? await api.fetchRawVehicleStatus(for: vehicle, authToken: token)
+    }
+
+    /// 取真正的中国区客户端：api 可能是 CachedAPIClient 包装，直接 as? 会失败
+    @MainActor
+    var chinaAPI: KiaChinaAPIClient? {
+        if let c = api as? KiaChinaAPIClient { return c }
+        if let cached = api as? CachedAPIClient {
+            return cached.underlyingClient as? KiaChinaAPIClient
+        }
+        return nil
     }
 
     static func loginKey(brand: Brand, region: Region, username: String) -> String {
@@ -360,6 +630,13 @@ extension BBAccount {
         // state, and verifying would then fail with "API not initialized".
         if let pendingMFAError {
             throw pendingMFAError
+        }
+
+        // 中国区：invalidVehicleSession(4002) 只是设备未注册，绝不能清 token
+        // （否则刚用 WebView 登录拿到的 token 会被抹掉，重启后彻底登录不上）
+        if brandEnum == .kia && regionEnum == .china && error.errorType == .kiaInvalidRequest {
+            BBLogger.info(.api, "BBAccount: China 4002 — 保留 token，交由客户端重注册设备")
+            return
         }
 
         BBLogger.info(.api, "BBAccount: API error (\(error.errorType)) detected, performing full re-initialization...")
@@ -962,6 +1239,12 @@ extension BBAccount {
 extension BBAccount {
     @MainActor
     static func removeAccount(_ account: BBAccount, modelContext: ModelContext) {
+        // 退出登录：先清安全存储，避免删除本地账号后 token 仍留在 Keychain
+        KeychainTokenStore.delete(account: account.id.uuidString)
+        if account.regionEnum == .china {
+            ChinaCredentialStore.shared.delete(.uarsToken)
+            ChinaCredentialStore.shared.delete(.tokenCode)
+        }
         modelContext.delete(account)
 
         do {
@@ -1024,5 +1307,63 @@ extension BBAccount: Encodable {
         try container.encodeIfPresent(rememberMeToken, forKey: .rememberMeToken)
         try container.encodeIfPresent(serializedAuthToken, forKey: .serializedAuthToken)
         try container.encode(safeVehicles, forKey: .vehicles)
+    }
+}
+
+// MARK: - Keychain 存储（AuthToken 安全落盘）
+
+enum KeychainTokenStore {
+    private static let service = "com.markschmidt.BetterBlue.authToken"
+
+    static func save(_ token: String?, account: String) {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        guard let token, !token.isEmpty else {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        guard let data = token.data(using: .utf8) else { return }
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        if SecItemUpdate(base as CFDictionary, attrs as CFDictionary) == errSecSuccess { return }
+        var add = base
+        add.merge(attrs) { _, new in new }
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    @discardableResult
+    static func saveVerified(_ token: String?, account: String) -> Bool {
+        save(token, account: account)
+        guard let token, !token.isEmpty else { return true }
+        return load(account: account) == token
+    }
+
+    static func load(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let s = String(data: data, encoding: .utf8), !s.isEmpty else { return nil }
+        return s
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }

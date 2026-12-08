@@ -60,27 +60,27 @@ struct AccountInfoView: View {
         Form {
             Section {
                 HStack {
-                    Text("Username")
+                    Text("用户名")
                     Spacer()
                     Text(account.username)
                         .foregroundColor(.secondary)
                 }
 
                 HStack {
-                    Text("Brand")
+                    Text("品牌")
                     Spacer()
                     Text(account.brandEnum.displayName)
                         .foregroundColor(.secondary)
                 }
 
                 HStack {
-                    Text("Region")
+                    Text("地区")
                     Spacer()
                     Text(account.regionEnum.rawValue)
                         .foregroundColor(.secondary)
                 }
             } header: {
-                Text("Account Info")
+                Text("账号信息")
             }
 
             Section {
@@ -90,7 +90,7 @@ struct AccountInfoView: View {
                 // other region/brand `useToken` stays false so the
                 // password row is always the one shown.
                 if useToken {
-                    Button("Change Refresh Token") {
+                    Button("更换刷新令牌") {
                         newToken = ""
                         showingRefreshTDialog = true
                     }
@@ -99,7 +99,7 @@ struct AccountInfoView: View {
                         in: transition ?? fallbackTransition,
                     )
                 } else {
-                    Button("Change Password") {
+                    Button("修改密码") {
                         newPassword = ""
                         showingPasswordDialog = true
                     }
@@ -113,7 +113,7 @@ struct AccountInfoView: View {
                 // BetterBlueKit so this stays in sync with the
                 // PIN field on AddAccountView.
                 if requiresPin(brand: account.brandEnum, region: account.regionEnum) {
-                    Button("Change PIN") {
+                    Button("修改 PIN") {
                         newPin = ""
                         showingPinDialog = true
                     }
@@ -124,7 +124,7 @@ struct AccountInfoView: View {
                 }
             } header: {
                 HStack {
-                    Text("Credentials")
+                    Text("凭据")
                     Spacer()
                     // Mirrors AddAccountView's header button. Only
                     // Hyundai EU supports refresh-token auth, so
@@ -159,7 +159,7 @@ struct AccountInfoView: View {
                     Task { await resetSession() }
                 } label: {
                     HStack {
-                        Text("Reset Session")
+                        Text("重置会话")
                         if isResetting {
                             Spacer()
                             ProgressView()
@@ -168,22 +168,35 @@ struct AccountInfoView: View {
                 }
                 .disabled(isResetting)
             } header: {
-                Text("Session")
+                Text("会话")
             } footer: {
                 Text("Forces a fresh login — use if the app is stuck with a stale session.")
             }
 
-            if AppSettings.shared.debugModeEnabled {
-                Section {
-                    NavigationLink("View HTTP Logs", destination: HTTPLogView(accountId: account.id))
-                } header: {
-                    Text("Debugging")
+            // 远程控制 PIN（官方 App 里设置的 6 位）
+            Section {
+                HStack {
+                    Text("控制 PIN")
+                    Spacer()
+                    SecureField("未设置", text: Binding(
+                        get: { account.pin },
+                        set: { account.pin = $0; try? modelContext.save() }
+                    ))
+                    .multilineTextAlignment(.trailing)
+                    .keyboardType(.numberPad)
                 }
+            } header: {
+                Text("远程控制")
+            } footer: {
+                Text("填写官方 Kia App 里设置的 PIN，用于锁车/空调等远程控制。")
             }
 
-            // Fake vehicle management for fake accounts
-            if account.brandEnum == .fake {
-                FakeVehicleListView(vehicles: $fakeVehicles, accountId: account.id)
+            if AppSettings.shared.debugModeEnabled {
+                Section {
+                    NavigationLink("查看网络日志", destination: HTTPLogView(accountId: account.id))
+                } header: {
+                    Text("调试")
+                }
             }
 
             // Hidden vehicles section
@@ -195,7 +208,7 @@ struct AccountInfoView: View {
                             VStack(alignment: .leading) {
                                 Text(bbVehicle.displayName)
                                     .font(.headline)
-                                Text("VIN: \(bbVehicle.vin)")
+                                Text("VIN：\(bbVehicle.vin)")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -210,7 +223,7 @@ struct AccountInfoView: View {
                                     BBLogger.error(.app, "Failed to show vehicle: \(error)")
                                 }
                             } label: {
-                                Text("Show")
+                                Text("显示")
                                     .expandedTapTarget()
                             }
                             .buttonStyle(.borderless)
@@ -218,7 +231,7 @@ struct AccountInfoView: View {
                         }
                     }
                 } header: {
-                    Text("Hidden Vehicles")
+                    Text("隐藏的车辆")
                 }
             }
 
@@ -238,7 +251,7 @@ struct AccountInfoView: View {
                 }
             }
         }
-        .navigationTitle("Account Info")
+        .navigationTitle("账号信息")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(isLoading)
         .overlay {
@@ -247,31 +260,31 @@ struct AccountInfoView: View {
                     .scaleEffect(1.5)
             }
         }
-        .alert("Change Password", isPresented: $showingPasswordDialog) {
+        .alert("修改密码", isPresented: $showingPasswordDialog) {
             SecureField("New Password", text: $newPassword)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+            Button("取消", role: .cancel) {}
+            Button("保存") {
                 Task {
                     await savePassword()
                 }
             }
             .disabled(newPassword.isEmpty && account.refreshToken.isEmpty)
         }
-        .alert("Change PIN", isPresented: $showingPinDialog) {
+        .alert("修改 PIN", isPresented: $showingPinDialog) {
             SecureField("New PIN", text: $newPin)
                 .keyboardType(.numberPad)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+            Button("取消", role: .cancel) {}
+            Button("保存") {
                 Task {
                     await savePin()
                 }
             }
             .disabled(newPin.isEmpty)
         }
-        .alert("Change Refresh Token", isPresented: $showingRefreshTDialog) {
+        .alert("更换刷新令牌", isPresented: $showingRefreshTDialog) {
             SecureField("New Refresh Token", text: $newToken)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+            Button("取消", role: .cancel) {}
+            Button("保存") {
                 Task {
                     await saveRefreshToken()
                 }

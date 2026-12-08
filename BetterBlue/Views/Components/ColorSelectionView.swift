@@ -78,7 +78,7 @@ struct ColorSelectionView: View {
             // already on the default so the affordance still shows what
             // the screen *can* do, but no-ops on tap.
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Reset") {
+                Button("重置") {
                     selectedName = nil
                     onChange?()
                 }
@@ -113,11 +113,11 @@ struct ColorSelectionView: View {
                             Group {
                                 switch previewStyle {
                                 case .mapMarker:
-                                    Circle().stroke(Color.blue, lineWidth: 2)
+                                    Circle().stroke(DSColor.accent, lineWidth: 2)
                                 case .quickAction:
                                     let radius = 56 * (12.0 / 52.0)
                                     RoundedRectangle(cornerRadius: radius)
-                                        .stroke(Color.blue, lineWidth: 2)
+                                        .stroke(DSColor.accent, lineWidth: 2)
                                 }
                             }
                         }
@@ -129,7 +129,7 @@ struct ColorSelectionView: View {
                     // the selection ring.
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(.white, Color.blue)
+                        .foregroundStyle(.white, DSColor.accent)
                         .background(Circle().fill(Color(.systemBackground)).padding(2))
                         .offset(x: 4, y: -4)
                 }

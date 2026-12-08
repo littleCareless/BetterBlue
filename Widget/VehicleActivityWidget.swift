@@ -370,11 +370,9 @@ private struct CompactIslandText: View {
     private static let cameraClearance: CGFloat = 7
 
     var body: some View {
-        if #available(iOS 27.0, *) {
-            LimitedWidthReader { isLimited in label(isLimited: isLimited) }
-        } else {
-            label(isLimited: false)
-        }
+        // iOS 27 的 isDynamicIslandLimitedInWidth 在 iOS 26.5 SDK 不存在；
+        // 本构建目标为 iOS 26，直接走非限制宽度分支。
+        label(isLimited: false)
     }
 
     private func label(isLimited: Bool) -> some View {
@@ -383,16 +381,6 @@ private struct CompactIslandText: View {
             .fontWeight(.medium)
             .compactIslandText()
             .padding(cameraEdge == .leading ? .leading : .trailing, isLimited ? Self.cameraClearance : 0)
-    }
-}
-
-@available(iOS 27.0, *)
-private struct LimitedWidthReader<Content: View>: View {
-    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimited
-    @ViewBuilder let content: (_ isLimited: Bool) -> Content
-
-    var body: some View {
-        content(isLimited)
     }
 }
 

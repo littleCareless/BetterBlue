@@ -20,7 +20,7 @@ struct ChargeLimitSettingsSheet: View {
             ChargeLimitSettingsContent(vehicle: vehicle, onSave: { dismiss() })
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("Done") {
+                        Button("完成") {
                             dismiss()
                         }
                     }
@@ -67,7 +67,7 @@ struct ChargeLimitSettingsContent: View {
                     HStack {
                         Image(systemName: vehicle.chargePortType.acPlugIcon)
                             .foregroundColor(.blue)
-                        Text("AC Charging Limit")
+                        Text("交流充电上限")
                             .font(.headline)
                         Spacer()
                         Text("\(Int(acLevel))%")
@@ -79,7 +79,7 @@ struct ChargeLimitSettingsContent: View {
                     Slider(value: $acLevel, in: 50...100, step: 10)
                         .tint(.blue)
 
-                    Text("Set the charge limit for AC charging (Level 1/2)")
+                    Text("设置交流充电上限（1/2 级）")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -92,7 +92,7 @@ struct ChargeLimitSettingsContent: View {
                     HStack {
                         Image(systemName: vehicle.chargePortType.dcPlugIcon)
                             .foregroundColor(.green)
-                        Text("DC Charging Limit")
+                        Text("直流充电上限")
                             .font(.headline)
                         Spacer()
                         Text("\(Int(dcLevel))%")
@@ -104,7 +104,7 @@ struct ChargeLimitSettingsContent: View {
                     Slider(value: $dcLevel, in: 50...100, step: 10)
                         .tint(.green)
 
-                    Text("Set the charge limit for DC fast charging")
+                    Text("设置直流快充的充电上限")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -142,7 +142,7 @@ struct ChargeLimitSettingsContent: View {
                                     .padding(.leading, 8)
                             }
                         } else {
-                            Text("Save Charge Limits")
+                            Text("保存充电上限")
                                 .fontWeight(.semibold)
                         }
                         Spacer()
@@ -151,7 +151,7 @@ struct ChargeLimitSettingsContent: View {
                 .disabled(isSaving)
             }
         }
-        .navigationTitle("Charge Limits")
+        .navigationTitle("充电上限")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: acLevel) {
             successMessage = nil

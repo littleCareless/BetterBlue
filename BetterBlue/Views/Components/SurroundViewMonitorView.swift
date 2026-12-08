@@ -68,7 +68,7 @@ struct SurroundViewMonitorView: View {
     var body: some View {
         PersistentModelGuard(model: bbVehicle) {
             content
-                .navigationTitle("Surround View")
+                .navigationTitle("环视影像")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -114,7 +114,7 @@ struct SurroundViewMonitorView: View {
     private var loadingView: some View {
         VStack(spacing: 16) {
             ProgressView()
-            Text("Loading surround view…")
+            Text("正在加载环视影像…")
                 .foregroundColor(.secondary)
         }
     }
@@ -128,7 +128,7 @@ struct SurroundViewMonitorView: View {
             ErrorDetailsView(error: error)
                 .padding(.horizontal)
 
-            Button("Try Again") {
+            Button("重试") {
                 Task { await loadCaptures() }
             }
             .buttonStyle(.bordered)
@@ -147,10 +147,10 @@ struct SurroundViewMonitorView: View {
                 .font(.largeTitle)
                 .foregroundColor(.secondary)
 
-            Text("Not Available for This Vehicle")
+            Text("此车辆不支持")
                 .font(.headline)
 
-            Text("Your vehicle reported that it doesn't support surround view. "
+            Text("车辆报告不支持环视影像。"
                 + "It most likely doesn't have the surround-view camera system, "
                 + "which is only included on certain trims.")
                 .font(.subheadline)
@@ -166,7 +166,7 @@ struct SurroundViewMonitorView: View {
                 .font(.largeTitle)
                 .foregroundColor(.secondary)
 
-            Text("No Captures Yet")
+            Text("暂无抓拍")
                 .font(.headline)
 
             Text(canRequestCapture
@@ -237,7 +237,7 @@ struct SurroundViewMonitorView: View {
             VStack(spacing: 12) {
                 if loadingCaptureID == capture.id {
                     ProgressView()
-                    Text("Loading photo…")
+                    Text("正在加载照片…")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 } else {
@@ -247,7 +247,7 @@ struct SurroundViewMonitorView: View {
                     Image(systemName: "photo")
                         .font(.largeTitle)
                         .foregroundColor(.secondary)
-                    Button("Load Photo") {
+                    Button("加载照片") {
                         select(captureID: capture.id)
                     }
                     .buttonStyle(.bordered)
@@ -290,7 +290,7 @@ struct SurroundViewMonitorView: View {
     }
 
     private var positionPicker: some View {
-        Picker("Camera", selection: Binding(
+        Picker("摄像头", selection: Binding(
             get: { resolvedPosition },
             set: { selectedPosition = $0 }
         )) {
@@ -332,7 +332,7 @@ struct SurroundViewMonitorView: View {
                     .foregroundStyle(.secondary)
 
                 if capture.sideMirrorOpen == false {
-                    Label("Mirrors folded — side views may be distorted", systemImage: "car.side")
+                    Label("后视镜折叠 — 侧视图可能变形", systemImage: "car.side")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

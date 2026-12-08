@@ -28,6 +28,18 @@ func getSimulatorStoreURL() -> URL {
     return URL(fileURLWithPath: sharedSimulatorPath).appendingPathComponent("BetterBlue.sqlite")
 }
 
+/// 没有 App Group（免费个人团队签名）时的本地兜底目录。
+/// 数据只存本机，不与其他 App / 小组件 / watch 共享。
+func getLocalStoreURL() throws -> URL {
+    let base = try FileManager.default.url(
+        for: .applicationSupportDirectory,
+        in: .userDomainMask,
+        appropriateFor: nil,
+        create: true
+    )
+    return base.appendingPathComponent("BetterBlue.sqlite")
+}
+
 func getAppGroupStoreURL() throws -> URL {
     let appGroupID = AppIdentifiers.appGroup
     if let appGroupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
@@ -228,6 +240,13 @@ func cleanupDuplicateVehicles(container: ModelContainer) {
 /// - Parameter enableCloudKit: Whether to enable CloudKit sync. Set to `false` for
 ///   App Intents and widgets running in the background to avoid `0xdead10cc` crashes
 ///   caused by holding SQLite file locks during process suspension.
+/// True when this build actually has a usable iCloud container.
+/// Free personal teams can't provision iCloud, so CloudKit must be off
+/// or ModelContainer creation fails on a non-existent container.
+var isICloudAvailable: Bool {
+    FileManager.default.ubiquityIdentityToken != nil
+}
+
 func createSharedModelContainer(enableCloudKit: Bool = true) throws -> ModelContainer {
     let schema = Schema([
         BBAccount.self,
@@ -236,7 +255,9 @@ func createSharedModelContainer(enableCloudKit: Bool = true) throws -> ModelCont
         ClimatePreset.self
     ], version: .init(1, 0, 9))
 
-    let cloudKitDatabase: ModelConfiguration.CloudKitDatabase = enableCloudKit ? .automatic : .none
+    // 没有 iCloud（免费团队 / 未登录 Apple ID）时强制关闭，否则容器创建会失败
+    let effectiveCloudKit = enableCloudKit && isICloudAvailable
+    let cloudKitDatabase: ModelConfiguration.CloudKitDatabase = effectiveCloudKit ? .automatic : .none
 
     #if targetEnvironment(simulator)
         let storeURL = getSimulatorStoreURL()
@@ -253,7 +274,13 @@ func createSharedModelContainer(enableCloudKit: Bool = true) throws -> ModelCont
         ) {
             return container
         }
-        let storeURL = try getAppGroupStoreURL()
-        return try createContainer(storeURL: storeURL, schema: schema, cloudKitDatabase: cloudKitDatabase)
+        if let storeURL = try? getAppGroupStoreURL() {
+            return try createContainer(storeURL: storeURL, schema: schema, cloudKitDatabase: cloudKitDatabase)
+        }
+        // 无 App Group entitlement（免费个人团队）：降级到本机目录，
+        // 功能可用，但数据不与小组件 / watch 共享。
+        BBLogger.warning(.app, "BetterBlue: App Group unavailable, falling back to local store")
+        let localURL = try getLocalStoreURL()
+        return try createContainer(storeURL: localURL, schema: schema, cloudKitDatabase: cloudKitDatabase)
     #endif
 }

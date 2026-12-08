@@ -56,8 +56,8 @@ struct AddAccountView: View {
     @State private var password = ""
     @State private var refreshToken = ""
     @State private var pin = ""
-    @State private var selectedBrand: Brand = .hyundai
-    @State private var selectedRegion: Region = .usa
+    @State private var selectedBrand: Brand = .kia
+    @State private var selectedRegion: Region = .china
     @State private var isLoading = false
     /// Hyundai Europe only. When true the user signs in with a
     /// pre-generated refresh token instead of a password.
@@ -85,6 +85,13 @@ struct AddAccountView: View {
     /// fake-vehicle configuration section when the fake brand is
     /// selected.
     @State private var simulateLoginFailure: Bool = false
+    @State private var smsSent = false
+    @State private var smsSending = false
+    @State private var smsError: String?
+    @State private var showChinaWebLogin = false
+    @State private var chinaPendingAccount: BBAccount?
+    @State private var chinaClient: KiaChinaAPIClient?
+    @State private var chinaError: String?
 
     // Focus states for keyboard navigation
     @FocusState private var focusedField: AddAccountField?
@@ -120,10 +127,7 @@ struct AddAccountView: View {
 
     var body: some View {
         Form {
-            serviceConfigurationSection
-            accountInformationSection
-            fakeVehicleConfigurationSection
-            debugFailureSection
+            chinaWebLoginSection
 
             if let saveError {
                 Section {
@@ -131,26 +135,7 @@ struct AddAccountView: View {
                 }
             }
         }
-        .navigationTitle("Add Account")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button("Add") {
-                    Task {
-                        await addAccount()
-                    }
-                }
-                .disabled(
-                    username.isEmpty
-                        || password.isEmpty && refreshToken.isEmpty
-                        || (selectedBrand != .kia
-                            && selectedBrand != .fake
-                            && pin.isEmpty)
-                        || !isSupportedSelection
-                        || isDuplicate
-                        || isLoading
-                )
-            }
-        }
+        .navigationTitle("登录 Kia 中国")
         .disabled(isLoading)
         .overlay {
             if isLoading {
@@ -177,15 +162,42 @@ struct AddAccountView: View {
         }
         .onAppear {
             focusedField = .username
+            if ProcessInfo.processInfo.arguments.contains("-AutoOpenAddAccount") {
+                selectedBrand = .kia
+                selectedRegion = .china
+            }
+        }
+        .sheet(isPresented: $showChinaWebLogin) {
+            if let client = chinaClient, let pending = chinaPendingAccount {
+                KiaLoginWebView(
+                    method: nil,
+                    chinaClient: client,
+                    onSuccess: { token in
+                        showChinaWebLogin = false
+                        // 中国区强制公制（公里/摄氏度），避免沿用美制默认
+                        AppSettings.shared.preferredDistanceUnit = .kilometers
+                        AppSettings.shared.preferredTemperatureUnit = .celsius
+                        Task {
+                            pending.injectWebAuthToken(token)
+                            try? await pending.initialize(modelContext: modelContext)
+                            await saveAndFinish(account: pending)
+                        }
+                    },
+                    onCancel: {
+                        showChinaWebLogin = false
+                        chinaPendingAccount = nil
+                    })
+            }
         }
     }
+
 
     // MARK: - Extracted View Sections
 
     @ViewBuilder
     private var serviceConfigurationSection: some View {
         Section {
-            Picker("Brand", selection: $selectedBrand) {
+            Picker("品牌", selection: $selectedBrand) {
                 ForEach(availableBrands, id: \.self) { brand in
                     Text(brand.displayName).tag(brand)
                 }
@@ -207,7 +219,7 @@ struct AddAccountView: View {
 
             // Only show region picker for non-fake accounts
             if selectedBrand != .fake {
-                Picker("Region", selection: $selectedRegion) {
+                Picker("地区", selection: $selectedRegion) {
                     ForEach(Region.allCases, id: \.self) { region in
                         Text(region.displayName).tag(region)
                     }
@@ -215,7 +227,7 @@ struct AddAccountView: View {
                 .pickerStyle(MenuPickerStyle())
             }
         } header: {
-            Text("Service Configuration")
+            Text("服务配置")
                     } footer: {
                         if betaRegions(for: selectedBrand).contains(selectedRegion) {
                             let regionDetail = try? AttributedString(markdown: "If you experience issues, please report them on the [Github page](https://github.com/schmidtwmark/BetterBlueKit).")
@@ -230,11 +242,80 @@ struct AddAccountView: View {
                         }        }
     }
 
+    private var isChinaSMS: Bool {
+        selectedBrand == .kia && selectedRegion == .china
+    }
+    private func sendSMSCode() {
+        guard !username.isEmpty else { smsError = "请先输入手机号"; return }
+        smsSending = true; smsError = nil
+        Task {
+            do {
+                try await BBAccount.requestSMSCode(brand: selectedBrand, region: selectedRegion,
+                                                   phone: username, modelContext: modelContext)
+                await MainActor.run { smsSent = true; smsSending = false }
+            } catch {
+                await MainActor.run { smsError = "\(error)"; smsSending = false }
+            }
+        }
+    }
+
+    /// 中国区：直接用官方 UARS 网页登录（验证码/密码/微信三选一），无需在此填账号密码
+    @ViewBuilder
+    private var chinaWebLoginSection: some View {
+        Section {
+            Button {
+                Task { await startChinaWebLogin() }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.badge.key.fill")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("用 Kia 官方账号登录").foregroundColor(.primary)
+                        Text("验证码 / 密码 / 微信").font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundColor(.secondary)
+                }
+            }
+            .disabled(isLoading)
+        } footer: {
+            Text("将打开 Kia 官方登录页面，登录由官方完成，本应用不保存你的密码。")
+        }
+        if let e = chinaError {
+            Section {
+                Text(e).font(.caption).foregroundColor(.red)
+            }
+        }
+    }
+
+    /// 中国区入口：建临时账号对象 + China client，直接弹 WebView 选登录方式
+    @MainActor
+    private func startChinaWebLogin() async {
+        chinaError = nil
+        isLoading = true
+        let acct = BBAccount(
+            username: "china-" + String(UUID().uuidString.prefix(8)),
+            password: "",
+            refreshToken: "",
+            pin: "",
+            brand: selectedBrand,
+            region: selectedRegion
+        )
+        guard let client = acct.makeChinaClient(modelContext: modelContext) else {
+            chinaError = "无法创建中国区客户端"
+            isLoading = false
+            return
+        }
+        self.chinaClient = client
+        self.chinaPendingAccount = acct
+        self.isLoading = false
+        self.showChinaWebLogin = true
+    }
+
     @ViewBuilder
     private var accountInformationSection: some View {
         Section {
             HStack {
-                Text("Username")
+                Text("用户名")
                 Spacer()
                 TextField("", text: $username)
                     .autocapitalization(.none)
@@ -250,7 +331,7 @@ struct AddAccountView: View {
 
             if useToken {
                 HStack {
-                    Text("Refresh Token")
+                    Text("刷新令牌")
                     Spacer()
                     SecureField("", text: $refreshToken)
                         .multilineTextAlignment(.trailing)
@@ -268,7 +349,7 @@ struct AddAccountView: View {
                 }
             } else {
                 HStack {
-                    Text("Password")
+                    Text(isChinaSMS ? "验证码/密码" : "Password")
                     Spacer()
                     SecureField("", text: $password)
                         .multilineTextAlignment(.trailing)
@@ -283,6 +364,18 @@ struct AddAccountView: View {
                                 }
                             }
                         }
+                }
+                if isChinaSMS {
+                    HStack {
+                        Button(smsSent ? "短信已发送" : (smsSending ? "发送中…" : "发送验证码")) {
+                            sendSMSCode()
+                        }
+                        .disabled(smsSending)
+                        Spacer()
+                        if let e = smsError { Text(e).font(.caption).foregroundColor(.red) }
+                    }
+                    Text("中国区：先点发送验证码，收到后把6位验证码填到上面")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
 
@@ -308,7 +401,7 @@ struct AddAccountView: View {
 
         } header: {
             HStack {
-                Text("Account Information")
+                Text("账号信息")
                 Spacer()
                 // Refresh-token toggle moved to the section header so
                 // the field block stays a clean credentials form. Only
@@ -344,7 +437,7 @@ struct AddAccountView: View {
                     icon: "person.2"
                 )
             } else if selectedBrand == .fake {
-                Text("Using test account - fake data will be used")
+                Text("使用测试账号（假数据）")
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
@@ -380,9 +473,9 @@ struct AddAccountView: View {
     private var debugFailureSection: some View {
         if selectedBrand == .fake || isTestAccount {
             Section {
-                Toggle("Fail Account Creation", isOn: $simulateLoginFailure)
+                Toggle("账号创建失败", isOn: $simulateLoginFailure)
             } header: {
-                Text("Debug")
+                Text("调试")
             } footer: {
                 Text("When on, tapping Add throws an `invalidCredentials` error before the fake client runs. Use this to preview the error card on this screen.")
                     .font(.caption)
@@ -422,6 +515,22 @@ struct AddAccountView: View {
                     accountId: bbAccount.id
                 )
                 isLoading = false
+            }
+            return
+        }
+
+        // 中国区 Kia：走官方 UARS Web 登录（验证码/密码/微信），不调用 API 登录
+        if selectedBrand == .kia && selectedRegion == .china {
+            guard let client = bbAccount.makeChinaClient(modelContext: modelContext) else {
+                await MainActor.run { saveError = ActionError(action: "Init China client",
+                    error: APIError(message: "无法创建中国区客户端"), accountId: bbAccount.id); isLoading = false }
+                return
+            }
+            await MainActor.run {
+                self.chinaClient = client
+                self.chinaPendingAccount = bbAccount
+                self.showChinaWebLogin = true
+                self.isLoading = false
             }
             return
         }
@@ -498,7 +607,7 @@ struct AddAccountView: View {
 #Preview("Add Account with Warning") {
     struct PreviewWrapper: View {
         @State private var selectedRegion: Region = .canada
-        @State private var selectedBrand: Brand = .hyundai
+        @State private var selectedBrand: Brand = .kia
 
         var body: some View {
             NavigationView {
@@ -517,7 +626,7 @@ struct AddAccountView: View {
 #Preview("Add Europe Account") {
     struct PreviewWrapper: View {
         @State private var selectedRegion: Region = .europe
-        @State private var selectedBrand: Brand = .hyundai
+        @State private var selectedBrand: Brand = .kia
         
         var body: some View {
             NavigationView {
