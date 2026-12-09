@@ -90,7 +90,12 @@ struct VehicleHeroCard: View {
     @ViewBuilder
     private var sideView: some View {
         if let vehicle {
-            VehicleSceneView(vehicle: vehicle, allowsOrbit: false, showsFloor: false)
+            VehicleSceneView(
+                vehicle: vehicle,
+                allowsOrbit: false,
+                showsFloor: false,
+                paintColor: UIColor(primaryColor)
+            )
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(false)
         } else {

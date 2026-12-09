@@ -746,8 +746,15 @@ struct MainView: View {
             SettingsView()
         case .scenePoC(let vehicle):
             NavigationView {
-                VehicleSceneView(vehicle: vehicle)
+                VehicleSceneView(vehicle: vehicle, paintColor: UIColor(vehicle.primaryColor))
                     .ignoresSafeArea(edges: .bottom)
+                    .overlay(alignment: .bottom) {
+                        // 车模许可（CC BY 4.0）要求署名。
+                        Text("车模：Kia K5 by print3deasy · CC BY 4.0")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.bottom, DSSpacing.md)
+                    }
                     .navigationTitle("车辆 3D")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
