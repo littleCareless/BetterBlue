@@ -17,4 +17,11 @@ BB_APP_GROUP = group.com.betterblue.shared
 // CloudKit container used for iCloud sync.
 BB_ICLOUD_CONTAINER = iCloud.com.markschmidt.BetterBlue
 
+// Entitlements per target. Overridable from Local.xcconfig so a machine
+// without a paid team (no App Groups / iCloud / Push) can still build.
+BB_ENT_APP = BetterBlue/BetterBlue.entitlements
+BB_ENT_WATCH = BetterBlueWatch Watch App/BetterBlueWatch Watch App.entitlements
+BB_ENT_WIDGET = WidgetExtension.entitlements
+BB_ENT_WATCHWIDGET = WatchWidget/WatchWidgetExtension.entitlements
+
 #include? "Local.xcconfig"
