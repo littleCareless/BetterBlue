@@ -77,3 +77,6 @@ Config/Local.xcconfig
 secrets.plist
 config.plist
 UserDefaults.plist
+# Local device build output / screenshots
+build-device/
+shots/

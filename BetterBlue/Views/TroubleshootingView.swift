@@ -50,11 +50,11 @@ struct TroubleshootingView: View {
 
             Section {
                 Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlue/issues")!) {
-                    Label("Report an Issue on GitHub", systemImage: "exclamationmark.bubble")
+                    Label("在 GitHub 反馈问题", systemImage: "exclamationmark.bubble")
                 }
             }
         }
-        .navigationTitle("Troubleshooting")
+        .navigationTitle("故障排查")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

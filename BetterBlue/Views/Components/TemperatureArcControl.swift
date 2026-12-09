@@ -75,7 +75,7 @@ struct TemperatureArcControl: View {
                 // Background arc
                 Circle()
                     .trim(from: 0, to: 0.75)
-                    .stroke(Color.gray.opacity(0.2), style: StrokeStyle(lineWidth: 16, lineCap: .round))
+                    .stroke(DSColor.surfaceSunken, style: StrokeStyle(lineWidth: 16, lineCap: .round))
                     .rotationEffect(.degrees(135))
                     .frame(width: size - 40, height: size - 40)
 
@@ -85,8 +85,8 @@ struct TemperatureArcControl: View {
                     .stroke(
                         AngularGradient(
                             gradient: Gradient(colors: [
-                                Color.blue,
-                                Color.orange
+                                DSColor.accent,
+                                DSColor.warning
                             ]),
                             center: .center,
                             startAngle: .degrees(0),
@@ -105,7 +105,7 @@ struct TemperatureArcControl: View {
                         .foregroundColor(.primary)
                         .animation(.easeInOut(duration: 0.1), value: displayValue)
 
-                    Text("Target Temperature")
+                    Text("目标温度")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -120,7 +120,7 @@ struct TemperatureArcControl: View {
                     .shadow(color: .black.opacity(0.3), radius: isDragging ? 6 : 4, x: 0, y: isDragging ? 3 : 2)
                     .overlay(
                         Circle()
-                            .stroke(Color.gray.opacity(0.3), lineWidth: isDragging ? 1.5 : 1),
+                            .stroke(DSColor.border, lineWidth: isDragging ? 1.5 : 1),
                     )
                     .position(
                         x: center.x + cos(knobAngle.radians) * radius,

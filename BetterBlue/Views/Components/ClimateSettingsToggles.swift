@@ -25,7 +25,7 @@ struct ClimateSettingsToggles: View {
 
     var body: some View {
         if bbVehicle.generation < 3 {
-            Toggle("Seat Heat Controls", isOn: Binding(
+            Toggle("座椅加热控制", isOn: Binding(
                 get: { bbVehicle.enableSeatHeatControls },
                 set: { newValue in
                     bbVehicle.enableSeatHeatControls = newValue
@@ -34,7 +34,7 @@ struct ClimateSettingsToggles: View {
             ))
         }
 
-        Toggle("Show Climate Duration", isOn: Binding(
+        Toggle("显示空调时长", isOn: Binding(
             get: { bbVehicle.showClimateDuration },
             set: { newValue in
                 bbVehicle.showClimateDurationOverride = newValue
@@ -96,11 +96,11 @@ struct ClimateSettingsInfoSheet: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Climate Settings")
+            .navigationTitle("空调设定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
         }
@@ -124,17 +124,17 @@ struct ClimateSettingsConfigSheet: View {
                     ClimateSettingsToggles(bbVehicle: bbVehicle)
                 } header: {
                     HStack {
-                        Text("Climate Settings")
+                        Text("空调设定")
                         ClimateSettingsInfoButton()
                         Spacer()
                     }
                 }
             }
-            .navigationTitle("Climate Settings")
+            .navigationTitle("空调设定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
         }

@@ -26,10 +26,10 @@ struct WalkAwayLockGuideView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Walk-Away Lock", systemImage: "car.side.lock")
+                    Label("离车自动上锁", systemImage: "car.side.lock")
                         .font(.headline)
                     Text(
-                        "Lock your car automatically a couple of minutes after "
+                        "离车几分钟后自动上锁"
                             + "CarPlay disconnects — no GPS or location tracking. "
                             + "iOS only lets apps react to CarPlay through a "
                             + "Shortcuts automation, so setup takes two short steps "
@@ -44,11 +44,11 @@ struct WalkAwayLockGuideView: View {
             if let url = walkAwayShortcutURL {
                 Section {
                     Link(destination: url) {
-                        Label("Get the Walk-Away Lock Shortcut", systemImage: "square.and.arrow.down")
+                        Label("获取离车自动上锁快捷指令", systemImage: "square.and.arrow.down")
                             .font(.body.weight(.semibold))
                     }
                 } header: {
-                    Text("Step 1 — Add the Shortcut")
+                    Text("第 1 步 — 添加快捷指令")
                 } footer: {
                     Text("Opens the Shortcuts app with the pre-built shortcut ready to add.")
                 }
@@ -58,7 +58,7 @@ struct WalkAwayLockGuideView: View {
                     numberedStep(2, "On the **Refresh Vehicle Status** action, tap the Vehicle field and pick your car.")
                     numberedStep(3, "The other actions reuse that result automatically — no further changes needed.")
                 } header: {
-                    Text("Step 2 — Point it at your car")
+                    Text("第 2 步 — 指向你的车辆")
                 }
             } else {
                 Section {
@@ -81,7 +81,7 @@ struct WalkAwayLockGuideView: View {
                             + "notification whenever it sends the lock."
                     )
                 } header: {
-                    Text("Step 1 — Build the Shortcut")
+                    Text("第 1 步 — 创建快捷指令")
                 } footer: {
                     Text("Already locked? The shortcut does nothing — no redundant commands to your car.")
                 }
@@ -101,7 +101,7 @@ struct WalkAwayLockGuideView: View {
                 )
             }
         }
-        .navigationTitle("Walk-Away Lock")
+        .navigationTitle("离车自动上锁")
         .navigationBarTitleDisplayMode(.inline)
     }
 

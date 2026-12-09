@@ -139,7 +139,7 @@ struct ErrorDetailsSheet: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Error Details")
+            .navigationTitle("错误详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // Share on the leading side per request.
@@ -150,7 +150,7 @@ struct ErrorDetailsSheet: View {
                     .disabled(shareText.isEmpty)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done", action: onDismiss)
+                    Button("完成", action: onDismiss)
                 }
                 if onClearError != nil {
                     // Destructive action — wipes the error from the
@@ -243,12 +243,12 @@ private struct ErrorTechnicalDetails: View {
             if let log = latestLog {
                 Divider()
                     .padding(.vertical, 2)
-                Text("Latest request")
+                Text("最近请求")
                     .font(.caption.weight(.semibold))
                 DetailRow(key: "URL", value: log.url)
                 DetailRow(key: "Status", value: log.statusText)
                 if let body = log.responseBody?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-                    Text("Response body")
+                    Text("响应内容")
                         .font(.caption.weight(.semibold))
                         .padding(.top, 4)
                     // Monospaced scrollable block so a large JSON dump
@@ -263,14 +263,14 @@ private struct ErrorTechnicalDetails: View {
                     }
                     .frame(maxHeight: 200)
                     .background(Color.secondary.opacity(0.12))
-                    .cornerRadius(6)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
                 }
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.08))
-        .cornerRadius(8)
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
     }
 }
 

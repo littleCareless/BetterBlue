@@ -36,7 +36,7 @@ struct TripDetailsView: View {
                     tripListView
                 }
             }
-            .navigationTitle("Trip History")
+            .navigationTitle("行程历史")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -56,20 +56,20 @@ struct TripDetailsView: View {
 
     private var efficiencyUnitMenu: some View {
         Menu {
-            Picker("Efficiency Unit", selection: $appSettings.preferredEfficiencyUnit) {
+            Picker("能耗单位", selection: $appSettings.preferredEfficiencyUnit) {
                 ForEach(EfficiencyUnit.allCases) { unit in
                     Text(unit.abbreviation).tag(unit)
                 }
             }
         } label: {
-            Label("Efficiency Unit", systemImage: "gauge.with.dots.needle.67percent")
+            Label("能耗单位", systemImage: "gauge.with.dots.needle.67percent")
         }
     }
 
     private var loadingView: some View {
         VStack(spacing: 16) {
             ProgressView()
-            Text("Loading trip details...")
+            Text("正在加载行程…")
                 .foregroundColor(.secondary)
         }
     }
@@ -83,7 +83,7 @@ struct TripDetailsView: View {
             ErrorDetailsView(error: error)
                 .padding(.horizontal)
 
-            Button("Try Again") {
+            Button("重试") {
                 Task {
                     await loadTripDetails()
                 }
@@ -98,9 +98,9 @@ struct TripDetailsView: View {
             Image(systemName: "car.fill")
                 .font(.largeTitle)
                 .foregroundColor(.secondary)
-            Text("No Recent Trips")
+            Text("暂无行程")
                 .font(.headline)
-            Text("Trip history will appear here after you drive your vehicle.")
+            Text("行驶后行程将显示在这里。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -122,7 +122,7 @@ struct TripDetailsView: View {
                     .frame(height: 200)
                     .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
             } header: {
-                Text("Energy Usage")
+                Text("能耗")
             }
 
             // Trip list section
@@ -147,7 +147,7 @@ struct TripDetailsView: View {
                     }
                 }
             } header: {
-                Text("Recent Trips")
+                Text("最近行程")
             }
         }
     }
@@ -240,11 +240,11 @@ struct TripDetailsView: View {
                 y: .value("Energy", dataPoint.energy)
             )
             .foregroundStyle(by: .value("Category", dataPoint.category))
-            .cornerRadius(4)
+            .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
         }
         .chartForegroundStyleScale([
             "Drivetrain": Color.orange,
-            "Climate": Color.blue,
+            "Climate": DSColor.accent,
             "Accessories": Color.purple,
             "Battery Care": Color.cyan
         ])
@@ -637,12 +637,12 @@ struct TripDetailRow: View {
 
                     // Speed info
                     HStack {
-                        Text("Avg: \(effectiveAvgSpeed) \(speedUnitString)")
+                        Text("平均：\(effectiveAvgSpeed) \(speedUnitString)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Text("•")
                             .foregroundColor(.secondary)
-                        Text("Max: \(effectiveMaxSpeed) \(speedUnitString)")
+                        Text("最高：\(effectiveMaxSpeed) \(speedUnitString)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
@@ -654,7 +654,7 @@ struct TripDetailRow: View {
                             
                         if let detailedTrips = detailedTrips {
                             if detailedTrips.isEmpty {
-                                Text("No individual trips found.")
+                                Text("未找到单次行程。")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             } else {
@@ -726,7 +726,7 @@ struct TripInfoPillView: View {
             .frame(width: 65, alignment: .leading)
             
             VStack(alignment: .leading, spacing: 2) {
-                Text("Drive")
+                Text("行驶")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 Text(trip.driveTime.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
@@ -737,7 +737,7 @@ struct TripInfoPillView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             
             VStack(alignment: .leading, spacing: 2) {
-                Text("Idle")
+                Text("怠速")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 Text(trip.idleTime.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
@@ -749,7 +749,7 @@ struct TripInfoPillView: View {
         }
         .padding(8)
         .background(Color(.tertiarySystemFill))
-        .cornerRadius(8)
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
     }
 }
 

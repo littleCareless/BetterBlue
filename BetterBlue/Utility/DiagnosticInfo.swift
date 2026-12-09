@@ -695,7 +695,7 @@ struct DiagnosticInfoView: View {
                 .padding(.vertical, 2)
             }
         } header: {
-            Text("Accounts")
+            Text("账号")
         }
     }
 

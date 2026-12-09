@@ -137,7 +137,7 @@ enum NavigationHelper {
         }
 
         let actionSheet = UIAlertController(
-            title: "Navigate to Vehicle",
+            title: "导航到车辆",
             message: "Choose which app to use for navigation",
             preferredStyle: .actionSheet,
         )
@@ -176,7 +176,7 @@ struct NavigationMenuContent: View {
         let availableApps = NavigationHelper.availableMapApps
 
         if availableApps.isEmpty {
-            Text("No map apps available")
+            Text("未安装地图应用")
                 .foregroundColor(.secondary)
         } else {
             ForEach(availableApps, id: \.rawValue) { app in

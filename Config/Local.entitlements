@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 免费个人团队可用的最小 entitlements。
+	     不含 App Groups / iCloud / Push —— 这些需要付费开发者会员。
+	     App 已对这些能力做了运行时降级（见 AppSettings.swift）。 -->
+</dict>
+</plist>

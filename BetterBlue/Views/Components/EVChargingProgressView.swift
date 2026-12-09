@@ -60,7 +60,7 @@ struct EVChargingProgressView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("EV Range")
+                        Text("纯电续航")
                             .font(.caption)
                         Text(formattedRange)
                             .font(.title3)
@@ -70,7 +70,7 @@ struct EVChargingProgressView: View {
                     Spacer()
 
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("Battery")
+                        Text("电池")
                             .font(.caption)
                         Text("\(batteryPercentage)%")
                             .font(.title3)
@@ -100,7 +100,7 @@ struct EVChargingProgressView: View {
                 // limit, the masked rectangular fill, then the limit line.
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.gray.opacity(0.2))
+                        .fill(Color(uiColor: .secondarySystemFill))
                         .frame(height: 32)
 
                     if let limitX {
@@ -160,12 +160,12 @@ struct EVChargingProgressView: View {
             ZStack(alignment: .leading) {
                 // Background
                 Capsule()
-                    .fill(Color.gray.opacity(0.3))
+                    .fill(Color(uiColor: .secondarySystemFill))
                     .frame(height: 6)
 
                 // Foreground
                 Capsule()
-                    .fill(Color.gray.opacity(0.5))
+                    .fill(Color(uiColor: .tertiarySystemFill))
                     .frame(
                         width: geometry.size.width * (Double(batteryPercentage) / 100.0),
                         height: 6

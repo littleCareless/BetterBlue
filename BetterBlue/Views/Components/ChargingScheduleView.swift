@@ -21,7 +21,7 @@ struct ChargingScheduleSheet: View {
             ChargingScheduleContent(vehicle: vehicle)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("Done") { dismiss() }
+                        Button("完成") { dismiss() }
                     }
                 }
         }
@@ -74,7 +74,7 @@ struct ChargingScheduleContent: View {
                         Task { await refresh() }
                     } label: {
                         HStack {
-                            Text("Refresh Status")
+                            Text("刷新状态")
                             if isRefreshing {
                                 Spacer()
                                 ProgressView()
@@ -86,10 +86,10 @@ struct ChargingScheduleContent: View {
             }
 
             Section {
-                DatePicker("Start", selection: $start, displayedComponents: .hourAndMinute)
-                DatePicker("Stop", selection: $end, displayedComponents: .hourAndMinute)
+                DatePicker("开始", selection: $start, displayedComponents: .hourAndMinute)
+                DatePicker("停止", selection: $end, displayedComponents: .hourAndMinute)
             } header: {
-                Text("Off-Peak Hours")
+                Text("低谷时段")
             } footer: {
                 if schedule?.offPeakEnabled == false {
                     Text("Off-peak charging is off for this vehicle, so it won't use these hours until it's turned on in the car or the brand's app.")
@@ -121,7 +121,7 @@ struct ChargingScheduleContent: View {
                                 Text(statusMessage).padding(.leading, 8)
                             }
                         } else {
-                            Text("Save Schedule").fontWeight(.semibold)
+                            Text("保存计划").fontWeight(.semibold)
                         }
                         Spacer()
                     }
@@ -129,7 +129,7 @@ struct ChargingScheduleContent: View {
                 .disabled(isSaving || schedule == nil)
             }
         }
-        .navigationTitle("Charging Schedule")
+        .navigationTitle("充电计划")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: start) { successMessage = nil }
         .onChange(of: end) { successMessage = nil }
@@ -221,7 +221,7 @@ struct WaitingToChargeLabel: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             VStack(alignment: .leading, spacing: 4) {
-                Label("Waiting to Charge", systemImage: "clock.badge")
+                Label("等待充电", systemImage: "clock.badge")
                     .font(.headline)
                 if let start = evStatus.expectedChargeStart(after: context.date) {
                     let startText = start.formatted(date: .omitted, time: .shortened)

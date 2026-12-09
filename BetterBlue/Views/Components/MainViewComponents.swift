@@ -23,14 +23,14 @@ struct EmptyAccountsView: View {
                 .font(.system(size: 60))
                 .foregroundColor(.secondary)
 
-            Text("No Accounts")
+            Text("暂无账号")
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("Add an account to get started")
+            Text("添加账号以开始使用")
                 .foregroundColor(.secondary)
 
-            Button("Add Account") {
+            Button("添加账号") {
                 showingAddAccount = true
             }
             .buttonStyle(.borderedProminent)
@@ -42,7 +42,7 @@ struct EmptyAccountsView: View {
             Button {
                 showingTroubleshooting = true
             } label: {
-                Label("Trouble signing in?", systemImage: "questionmark.circle")
+                Label("登录遇到问题？", systemImage: "questionmark.circle")
                     .font(.callout)
                     .expandedTapTarget()
             }
@@ -67,7 +67,7 @@ struct EmptyVehiclesView: View {
             if isLoading {
                 ProgressView()
                     .scaleEffect(1.5)
-                Text("Loading vehicles...")
+                Text("正在加载车辆…")
                     .foregroundColor(.secondary)
             } else {
                 Image(
@@ -92,7 +92,7 @@ struct EmptyVehiclesView: View {
                 )
                 .padding(.horizontal)
 
-                Button("Try Again") {
+                Button("重试") {
                     Task { await onRetry() }
                 }
                 .buttonStyle(.borderedProminent)

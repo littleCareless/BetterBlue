@@ -24,12 +24,12 @@ struct RefreshTokenInfoSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("A refresh token is a long-lived key generated " +
+                    Text("刷新令牌是长期有效的密钥" +
                          "outside the app — it lasts months and survives " +
                          "signing in on multiple devices.")
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("Use this option if you're already signed in to " +
+                    Text("如果你已登录，可使用此选项" +
                          "Bluelink on other devices, or if you want to " +
                          "avoid sharing your password with BetterBlue.")
                         .fixedSize(horizontal: false, vertical: true)
@@ -52,7 +52,7 @@ struct RefreshTokenInfoSheet: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Use Refresh Token")
+            .navigationTitle("使用刷新令牌")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -61,14 +61,14 @@ struct RefreshTokenInfoSheet: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
-                    .accessibilityLabel("Cancel")
+                    .accessibilityLabel("取消")
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button {
                         onConfirm()
                         dismiss()
                     } label: {
-                        Text("Use Refresh Token")
+                        Text("使用刷新令牌")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)

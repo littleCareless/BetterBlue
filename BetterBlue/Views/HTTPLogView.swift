@@ -57,17 +57,17 @@ struct HTTPLogView: View {
                 }
             }
         }
-        .navigationTitle("HTTP Logs")
+        .navigationTitle("网络日志")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu("Actions") {
-                    Button("Filter", systemImage: "line.3.horizontal.decrease.circle") {
+                    Button("筛选", systemImage: "line.3.horizontal.decrease.circle") {
                         showingFilterSheet = true
                     }
 
                     Divider()
 
-                    Button("Clear All", systemImage: "trash", role: .destructive) {
+                    Button("全部清除", systemImage: "trash", role: .destructive) {
                         clearAllLogs()
                     }
                 }
@@ -114,7 +114,7 @@ struct HTTPLogRowView: View {
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.15))
                     .foregroundColor(.primary)
-                    .cornerRadius(4)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
 
                 // Method Badge
                 Text(log.method)
@@ -123,7 +123,7 @@ struct HTTPLogRowView: View {
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.15))
                     .foregroundColor(.primary)
-                    .cornerRadius(4)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
 
                 Spacer()
 
@@ -135,7 +135,7 @@ struct HTTPLogRowView: View {
                     .padding(.vertical, 2)
                     .background(statusColor.opacity(0.2))
                     .foregroundColor(statusColor)
-                    .cornerRadius(4)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
 
                 // Timestamp
                 Text(DateFormatter.timeOnlyFormatter.string(from: log.timestamp))
@@ -165,9 +165,9 @@ struct HTTPLogRowView: View {
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
-                    .background(Color.blue.opacity(0.15))
-                    .foregroundColor(.blue)
-                    .cornerRadius(4)
+                    .background(DSColor.accentSoft)
+                    .foregroundColor(DSColor.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
 
                 // Error indicator
                 if log.error != nil {
@@ -183,10 +183,10 @@ struct HTTPLogRowView: View {
     private var statusColor: Color {
         guard let status = log.responseStatus else { return .secondary }
         switch status {
-        case 200 ... 299: return .green
+        case 200 ... 299: return DSColor.success
         case 300 ... 399: return .orange
-        case 400 ... 499: return .red
-        case 500 ... 599: return .red
+        case 400 ... 499: return DSColor.danger
+        case 500 ... 599: return DSColor.danger
         default: return .secondary
         }
     }

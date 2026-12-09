@@ -546,12 +546,19 @@ struct LockVehicleControlIntent: ControlConfigurationIntent {
                 try await account.lockVehicle(bbVehicle, modelContext: context)
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "上锁失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "上锁失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Lock Request Sent", body: "Command sent to \(vehicleName)")
+        await sendNotification(title: "上锁命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Lock request sent to \(vehicleName)")
@@ -588,12 +595,19 @@ struct UnlockVehicleControlIntent: ControlConfigurationIntent {
                 try await account.unlockVehicle(bbVehicle, modelContext: context)
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "解锁失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "解锁失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Unlock Request Sent", body: "Command sent to \(vehicleName)")
+        await sendNotification(title: "解锁命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Unlock request sent to \(vehicleName)")
@@ -636,12 +650,19 @@ struct StartClimateControlIntent: ControlConfigurationIntent {
                 )
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "启动空调失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "启动空调失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Climate Start Request Sent", body: "Command sent to \(preset.vehicleName)")
+        await sendNotification(title: "空调启动命令已发送", body: "\(preset.vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Climate start request sent to \(preset.vehicleName)")
@@ -678,12 +699,19 @@ struct StopClimateControlIntent: ControlConfigurationIntent {
                 try await account.stopClimate(bbVehicle, modelContext: context)
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "关闭空调失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "关闭空调失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Climate Stop Request Sent", body: "Command sent to \(vehicleName)")
+        await sendNotification(title: "空调关闭命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Climate stop request sent to \(vehicleName)")
@@ -720,12 +748,19 @@ struct StartChargeControlIntent: ControlConfigurationIntent {
                 try await account.startCharge(bbVehicle, modelContext: context)
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "开始充电失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "开始充电失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Charge Start Request Sent", body: "Command sent to \(vehicleName)")
+        await sendNotification(title: "充电启动命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Charge start request sent to \(vehicleName)")
@@ -762,12 +797,19 @@ struct StopChargeControlIntent: ControlConfigurationIntent {
                 try await account.stopCharge(bbVehicle, modelContext: context)
             }
         } catch {
+            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
+            if let apiError = error as? APIError,
+               apiError.errorType == .statusVerificationTimeout {
+                await sendNotification(title: "停止充电失败（待确认）", body: "命令已发送，车辆暂未回报状态")
+            } else {
+                await sendNotification(title: "停止充电失败", body: error.localizedDescription)
+            }
             WidgetCommandStatus.clear(vin: targetVin)
             WidgetCenter.shared.reloadAllTimelines()
             throw error
         }
 
-        await sendNotification(title: "Charge Stop Request Sent", body: "Command sent to \(vehicleName)")
+        await sendNotification(title: "充电停止命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Charge stop request sent to \(vehicleName)")

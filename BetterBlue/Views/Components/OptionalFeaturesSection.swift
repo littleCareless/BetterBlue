@@ -52,7 +52,7 @@ struct OptionalFeaturesSection: View {
                 }
             } header: {
                 HStack {
-                    Text("Optional Features")
+                    Text("可选功能")
                     Spacer()
                     OptionalFeaturesInfoButton(
                         includesSurroundView: showsSurroundViewToggle,
@@ -80,7 +80,7 @@ struct SurroundViewToggle: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
-        Toggle("Surround View", isOn: Binding(
+        Toggle("环视影像", isOn: Binding(
             get: { bbVehicle.surroundViewEnabled },
             set: { newValue in
                 bbVehicle.surroundViewOverride = newValue
@@ -172,11 +172,11 @@ struct OptionalFeaturesInfoSheet: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Optional Features")
+            .navigationTitle("可选功能")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
         }

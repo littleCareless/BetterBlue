@@ -15,16 +15,16 @@ struct VehicleBasicInfoSection: View {
     @Binding var showingCopiedMessage: Bool
 
     var body: some View {
-        Section("Basic Information") {
+        Section("基本信息") {
             HStack {
-                Text("Original Name")
+                Text("原始名称")
                 Spacer()
                 Text(bbVehicle.model)
                     .foregroundColor(.secondary)
             }
 
             HStack {
-                Text("Brand")
+                Text("品牌")
                 Spacer()
                 if let account = bbVehicle.account {
                     Text(account.brandEnum.displayName)
@@ -153,7 +153,7 @@ struct VehicleCustomizationSection: View {
             )
         } header: {
             HStack {
-                Text("Customization")
+                Text("个性化")
                 Spacer()
                 // Header-level escape hatch — wipes every override at once.
                 // Hidden when nothing is overridden so the header doesn't
@@ -162,7 +162,7 @@ struct VehicleCustomizationSection: View {
                     Button {
                         showingResetConfirm = true
                     } label: {
-                        Text("Reset")
+                        Text("重置")
                             .expandedTapTarget()
                     }
                     .font(.caption)
@@ -172,10 +172,10 @@ struct VehicleCustomizationSection: View {
                         isPresented: $showingResetConfirm,
                         titleVisibility: .visible
                     ) {
-                        Button("Reset Colors", role: .destructive) {
+                        Button("重置配色", role: .destructive) {
                             resetAllColors()
                         }
-                        Button("Cancel", role: .cancel) {}
+                        Button("取消", role: .cancel) {}
                     }
                 }
             }
@@ -265,7 +265,7 @@ struct VehicleFuelTypeOverride: View {
     }
 
     var body: some View {
-            Picker("Vehicle Type", selection: selection) {
+            Picker("车辆类型", selection: selection) {
                 ForEach(Self.allTypes, id: \.self) { type in
                     Text(Self.label(for: type)).tag(type)
                 }

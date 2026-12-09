@@ -102,13 +102,13 @@ struct ClimateSettingsContent: View {
             // Delete button (only if there are multiple presets)
             if vehiclePresets.count > 1 {
                 Section {
-                    Button("Delete Preset", role: .destructive) {
+                    Button("删除预设", role: .destructive) {
                         deleteCurrentPreset()
                     }
                 }
             }
         }
-        .navigationTitle("Climate Settings")
+        .navigationTitle("空调设定")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: preset.climateOptions) { _, _ in
             savePreset(preset)
@@ -116,10 +116,10 @@ struct ClimateSettingsContent: View {
         .onAppear {
             createDefaultPresetIfNeeded()
         }
-        .alert("Edit Preset Name", isPresented: $editingName) {
+        .alert("编辑预设名称", isPresented: $editingName) {
             TextField("Name", text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+            Button("取消", role: .cancel) {}
+            Button("保存") {
                 preset.name = newName
                 savePreset(preset)
             }
@@ -146,7 +146,7 @@ struct ClimateSettingsContent: View {
     @ViewBuilder
     private var climateControlsSection: some View {
         // Temperature Section
-        Section("HVAC") {
+        Section("空调") {
             TemperatureArcControl(
                 temperature: $preset.climateOptions.temperature,
                 preferredUnit: appSettings.preferredTemperatureUnit
@@ -163,7 +163,7 @@ struct ClimateSettingsContent: View {
                 // Text and toggle
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Defrost")
+                        Text("除霜")
                             .font(.subheadline)
                             .fontWeight(.medium)
 
@@ -197,7 +197,7 @@ struct ClimateSettingsContent: View {
                 // Text and toggle
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Rear Defrost")
+                        Text("后除霜")
                             .font(.subheadline)
                             .fontWeight(.medium)
 
@@ -226,13 +226,13 @@ struct ClimateSettingsContent: View {
                         .font(.title2)
                         .foregroundColor(Color.secondary)
                         .frame(width: 32)
-                    Picker("Climate Duration", selection: $preset.climateOptions.duration) {
-                        Text("5 minutes").tag(5)
-                        Text("10 minutes").tag(10)
-                        Text("15 minutes").tag(15)
-                        Text("20 minutes").tag(20)
-                        Text("25 minutes").tag(25)
-                        Text("30 minutes").tag(30)
+                    Picker("空调时长", selection: $preset.climateOptions.duration) {
+                        Text("5 分钟").tag(5)
+                        Text("10 分钟").tag(10)
+                        Text("15 分钟").tag(15)
+                        Text("20 分钟").tag(20)
+                        Text("25 分钟").tag(25)
+                        Text("30 分钟").tag(30)
                     }
                     .pickerStyle(.menu)
                 }
@@ -244,7 +244,7 @@ struct ClimateSettingsContent: View {
         }
 
         // Heated Steering Wheel Section
-        Section("Accessories") {
+        Section("附件") {
             HStack(spacing: 16) {
                 // Steering wheel icon
                 Image(systemName: preset.climateOptions.steeringWheel > 0 ?
@@ -256,7 +256,7 @@ struct ClimateSettingsContent: View {
                 // Text and toggle
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Steering Wheel Heat")
+                        Text("方向盘加热")
                             .font(.subheadline)
                             .fontWeight(.medium)
 
@@ -286,7 +286,7 @@ struct ClimateSettingsContent: View {
         }
 
         if vehicle.generation >= 3 || vehicle.enableSeatHeatControls {
-            Section("Front Seats") {
+            Section("前排座椅") {
                 HStack(spacing: 0) {
                     SeatHeatControl(
                         level: $preset.climateOptions.frontLeftSeat,
@@ -295,7 +295,7 @@ struct ClimateSettingsContent: View {
                     )
 
                     Rectangle()
-                        .fill(Color.gray.opacity(0.3))
+                        .fill(DSColor.separator)
                         .frame(width: 0.5)
 
                     SeatHeatControl(
@@ -306,7 +306,7 @@ struct ClimateSettingsContent: View {
                 }
                 .listRowInsets(EdgeInsets())
             }
-            Section("Rear Seats") {
+            Section("后排座椅") {
                 HStack(spacing: 0) {
                     SeatHeatControl(
                         level: $preset.climateOptions.rearLeftSeat,
@@ -315,7 +315,7 @@ struct ClimateSettingsContent: View {
                     )
 
                     Rectangle()
-                        .fill(Color.gray.opacity(0.3))
+                        .fill(DSColor.separator)
                         .frame(width: 0.5)
 
                     SeatHeatControl(

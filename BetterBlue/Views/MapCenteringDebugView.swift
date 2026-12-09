@@ -18,7 +18,7 @@ struct MapCenteringDebugView: View {
         Form {
             Section {
                 HStack {
-                    Text("Aggressive Multiplier")
+                    Text("激进倍率")
                     Spacer()
                     Text(String(format: "%.1fx", aggressiveMultiplier))
                         .foregroundColor(.secondary)
@@ -26,7 +26,7 @@ struct MapCenteringDebugView: View {
                 Slider(value: $aggressiveMultiplier, in: 1.0 ... 5.0, step: 0.1)
 
                 HStack {
-                    Text("Minimum Offset")
+                    Text("最小偏移")
                     Spacer()
                     Text(String(format: "%.3f°", minimumOffset))
                         .foregroundColor(.secondary)
@@ -34,7 +34,7 @@ struct MapCenteringDebugView: View {
                 Slider(value: $minimumOffset, in: 0.001 ... 0.010, step: 0.001)
 
                 HStack {
-                    Text("Marker Height Offset")
+                    Text("标记高度偏移")
                     Spacer()
                     Text(String(format: "%.3f°", markerHeightOffset))
                         .foregroundColor(.secondary)
@@ -42,7 +42,7 @@ struct MapCenteringDebugView: View {
                 Slider(value: $markerHeightOffset, in: 0.000 ... 0.005, step: 0.001)
 
                 HStack {
-                    Text("Fallback Offset")
+                    Text("回退偏移")
                     Spacer()
                     Text(String(format: "%.3f°", fallbackOffset))
                         .foregroundColor(.secondary)
@@ -50,7 +50,7 @@ struct MapCenteringDebugView: View {
                 Slider(value: $fallbackOffset, in: 0.003 ... 0.015, step: 0.001)
 
                 HStack {
-                    Text("Recenter Threshold")
+                    Text("重新居中阈值")
                     Spacer()
                     Text(String(format: "%.4f°", recenterThreshold))
                         .foregroundColor(.secondary)
@@ -58,16 +58,16 @@ struct MapCenteringDebugView: View {
                 Slider(value: $recenterThreshold, in: 0.0001 ... 0.002, step: 0.0001)
 
             } header: {
-                Text("Centering Parameters")
+                Text("居中参数")
             } footer: {
-                Text("These parameters control how the map centers vehicles. " +
+                Text("这些参数控制地图如何居中车辆。" +
                     "Higher values create more offset. Changes apply immediately.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
 
             Section {
-                Button("Reset to Defaults") {
+                Button("恢复默认") {
                     aggressiveMultiplier = 2.5
                     minimumOffset = 0.003
                     markerHeightOffset = 0.001
@@ -76,7 +76,7 @@ struct MapCenteringDebugView: View {
                 }
                 .foregroundColor(.blue)
 
-                Button("Conservative (Less Offset)") {
+                Button("保守（偏移较小）") {
                     aggressiveMultiplier = 1.5
                     minimumOffset = 0.002
                     markerHeightOffset = 0.001
@@ -85,7 +85,7 @@ struct MapCenteringDebugView: View {
                 }
                 .foregroundColor(.green)
 
-                Button("Aggressive (More Offset)") {
+                Button("激进（偏移较大）") {
                     aggressiveMultiplier = 3.5
                     minimumOffset = 0.005
                     markerHeightOffset = 0.002
@@ -94,7 +94,7 @@ struct MapCenteringDebugView: View {
                 }
                 .foregroundColor(.orange)
 
-                Button("Maximum (Extreme Offset)") {
+                Button("最大（极端偏移）") {
                     aggressiveMultiplier = 5.0
                     minimumOffset = 0.008
                     markerHeightOffset = 0.003
@@ -103,9 +103,9 @@ struct MapCenteringDebugView: View {
                 }
                 .foregroundColor(.red)
             } header: {
-                Text("Quick Presets")
+                Text("快捷预设")
             } footer: {
-                Text("Try different presets to see how they affect map centering.")
+                Text("试试不同预设对地图居中的影响。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -157,7 +157,7 @@ struct MapCenteringDebugView: View {
                     )
                 }
             } header: {
-                Text("Parameter Guide")
+                Text("参数说明")
             } footer: {
                 Text("1° latitude ≈ 111km. 0.001° ≈ 111 meters. " +
                     "Watch the debug console for real-time centering calculations.")
@@ -165,7 +165,7 @@ struct MapCenteringDebugView: View {
                     .foregroundColor(.secondary)
             }
         }
-        .navigationTitle("Map Centering Debug")
+        .navigationTitle("地图居中调试")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

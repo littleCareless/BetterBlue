@@ -83,7 +83,7 @@ struct HTTPLogDetailView: View {
                 )
                 .tabItem {
                     Image(systemName: "list.bullet.rectangle")
-                    Text("Stack Trace")
+                    Text("堆栈")
                 }
             }
         }
@@ -108,7 +108,7 @@ struct HTTPLogDetailView: View {
                     .padding(.vertical, 8)
                     .background(Color.black.opacity(0.8))
                     .foregroundColor(.white)
-                    .cornerRadius(8)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
                     .transition(.opacity.combined(with: .move(edge: .top)))
                     .zIndex(1)
             }
@@ -173,7 +173,7 @@ struct HTTPLogContentView: View {
                     HStack {
                         Text("\(title) Body")
                         Spacer()
-                        Button("Share", systemImage: "square.and.arrow.up") {
+                        Button("分享", systemImage: "square.and.arrow.up") {
                             showingShareSheet = true
                         }
                         .labelStyle(.iconOnly)
@@ -206,13 +206,13 @@ struct HTTPLogStackTraceView: View {
                 )
             } header: {
                 HStack {
-                    Text("Stack Trace")
+                    Text("堆栈")
                     Spacer()
                     Menu {
                         Button(rawStackTraceButtonText, systemImage: "eye") {
                             showingRawStackTrace.toggle()
                         }
-                        Button("Share", systemImage: "square.and.arrow.up") {
+                        Button("分享", systemImage: "square.and.arrow.up") {
                             showingShareSheet = true
                         }
                     } label: {

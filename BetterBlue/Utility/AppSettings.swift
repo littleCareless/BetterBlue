@@ -117,20 +117,7 @@ enum WidgetRefreshInterval: Int, CaseIterable {
     case twelveHours = 12
 
     var displayName: String {
-        switch self {
-        case .oneHour:
-            return "1 hour"
-        case .twoHours:
-            return "2 hours"
-        case .threeHours:
-            return "3 hours"
-        case .fourHours:
-            return "4 hours"
-        case .sixHours:
-            return "6 hours"
-        case .twelveHours:
-            return "12 hours"
-        }
+        "\(rawValue) 小时"
     }
 
     var timeInterval: TimeInterval {
@@ -187,7 +174,10 @@ private final class SimulatorSyncStore: SyncStore {
 class AppSettings {
     static let shared = AppSettings()
 
-    private let userDefaults = UserDefaults(suiteName: AppIdentifiers.appGroup)!
+    // App Group 在免费个人团队签名下拿不到 entitlement，`UserDefaults(suiteName:)`
+    // 会返回 nil。这里降级到 standard，避免启动即崩溃。
+    private let userDefaults = UserDefaults(suiteName: AppIdentifiers.appGroup)
+        ?? UserDefaults.standard
     private let syncStore: SyncStore
     private let isSimulator: Bool
     private let distanceUnitKey = "DistanceUnit"

@@ -74,7 +74,7 @@ struct HTTPLogFilterSheet: View {
                         Button {
                             selectedRequestTypes = Set(HTTPRequestType.allCases)
                         } label: {
-                            Text("All")
+                            Text("全部")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -82,7 +82,7 @@ struct HTTPLogFilterSheet: View {
                         Button {
                             selectedRequestTypes = []
                         } label: {
-                            Text("None")
+                            Text("无")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -121,7 +121,7 @@ struct HTTPLogFilterSheet: View {
                         Button {
                             selectedDeviceTypes = Set(DeviceType.allCases)
                         } label: {
-                            Text("All")
+                            Text("全部")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -129,7 +129,7 @@ struct HTTPLogFilterSheet: View {
                         Button {
                             selectedDeviceTypes = []
                         } label: {
-                            Text("None")
+                            Text("无")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -170,12 +170,12 @@ struct HTTPLogFilterSheet: View {
                         }
                     } header: {
                         HStack {
-                            Text("Accounts")
+                            Text("账号")
                             Spacer()
                             Button {
                                 selectedAccountIds = Set(allAccounts.map(\.id))
                             } label: {
-                                Text("All")
+                                Text("全部")
                                     .expandedTapTarget()
                             }
                             .font(.caption)
@@ -183,7 +183,7 @@ struct HTTPLogFilterSheet: View {
                             Button {
                                 selectedAccountIds = []
                             } label: {
-                                Text("None")
+                                Text("无")
                                     .expandedTapTarget()
                             }
                             .font(.caption)
@@ -196,7 +196,7 @@ struct HTTPLogFilterSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }
