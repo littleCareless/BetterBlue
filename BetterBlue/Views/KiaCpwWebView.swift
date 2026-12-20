@@ -1,125 +1,86 @@
-//
-//  KiaCpwWebView.swift
-//  用户设定（只读）
-//
-//  说明：官方 App 的「用户设定」写入通道是 BLE（UserProfileActivity.sendBleUserProfile），
-//  属于数字钥匙范畴，本 App 不实现。此处只读展示云端已保存的设定：
-//    GET /api/v1/cpw/vehicles/{id}/profile → presentSetupList[0].setupFile (base64 JSON)
-//  键名与取值语义取自 APK：
-//    UserProfile.java / UserProfileActivity.java / res/values/strings.xml
-//
-
 import BetterBlueKit
 import SwiftUI
 import WebKit
 
-struct KiaCpwWebView: View {
+struct KiaCpwSettingsView: View {
     let vehicle: BBVehicle
-
-    @State private var setup: [String: Any] = [:]
-    @State private var draft: [String: Int] = [:]
-    @State private var pendingKeys: Set<String> = []
-    @State private var version = "1.0.0"
-    @State private var fileName = "vehicleSetup.json"
-    @State private var loading = true
+    @Environment(\.modelContext) private var context
+    @State private var excluded: Set<String> = []
+    @State private var snapshot: KiaCPWSettings?
+    @State private var fetchedAt: Date?
+    @State private var history: KiaCPWSettings.LocalHistory?
+    @State private var draft: [String: String] = [:]
+    @State private var loading = false
     @State private var saving = false
-    @State private var errorText: String?
-    @State private var toast: String?
-    @State private var toastIsError = false
     @State private var showOfficialWeb = false
+    @State private var mustRefresh = false
+    @State private var status: String?
+    @State private var statusIsError = false
 
-    private var changed: Bool { draft != setup.compactMapValues { ($0 as? NSNumber)?.intValue } }
-
-    // MARK: - 定义（键 → 中文名 + 取值解释）
-
-    private struct Item {
-        let key: String
-        let title: String
-        let options: [Int: String]?   // nil = 布尔开关
-    }
-    private struct SectionDef {
-        let title: String
-        let items: [Item]
-    }
-
-    /// 官方 App 对本车已开放的项
-    private let sections: [SectionDef] = [
-        SectionDef(title: "车门/行李箱 (智能钥匙)", items: [
-            Item(key: "setting.usm.doorTrunk.autoLock", title: "车门自动落锁",
-                 options: [1: "行驶时", 2: "R/N/D档时"]),
-            Item(key: "setting.usm.doorTrunk.autoUnlock", title: "车门自动解锁",
-                 options: [1: "关闭电源", 2: "P档时"]),
-            Item(key: "setting.usm.doorTrunk.smartTrunkTailgate", title: "智能行李箱", options: nil),
+    private let sections: [(title: String, keys: [String])] = [
+        ("车门/行李箱 (智能钥匙)", [
+            "setting.usm.doorTrunk.autoLock", "setting.usm.doorTrunk.autoUnlock",
+            "setting.usm.doorTrunk.smartTrunkTailgate"
         ]),
-        SectionDef(title: "便利功能-迎宾后视镜 (智能钥匙)", items: [
-            Item(key: "setting.usm.welcomeMirrorLight.enableonDoorUnlock", title: "车门解锁时启用", options: nil),
-            Item(key: "setting.usm.welcomeMirrorLight.enableonDriverApproach", title: "驾驶员靠近时启用", options: nil),
+        ("便利功能-迎宾后视镜 (智能钥匙)", [
+            "setting.usm.welcomeMirrorLight.enableonDoorUnlock", "setting.usm.welcomeMirrorLight.enableonDriverApproach"
         ]),
-    ]
-
-    /// 官方 App 未对本车显示、但设定文件里存在的项（高级控制）
-    private let advancedSections: [SectionDef] = [
-        SectionDef(title: "车门/行李箱 · 高级", items: [
-            Item(key: "setting.usm.doorTrunk.walkAwayLock", title: "走开锁", options: nil),
-            Item(key: "setting.usm.doorTrunk.hornFeedback", title: "示警反馈", options: nil),
+        ("车门/行李箱 · 高级", [
+            "setting.usm.doorTrunk.walkAwayLock", "setting.usm.doorTrunk.hornFeedback"
         ]),
-        SectionDef(title: "座椅/方向盘 · 高级", items: [
-            Item(key: "setting.usm.seatSteeringWheel", title: "座椅（向前/向后）轻松迎宾功能",
-                 options: [1: "幅度小", 2: "幅度大"]),
-        ]),
-        SectionDef(title: "驾驶员辅助 · 高级", items: [
-            Item(key: "setting.usm.driverAssistance.SCCResponsiveness", title: "智能巡航反应速度", options: nil),
-            Item(key: "setting.usm.driverAssistance.drivingAssist.laneFollowingAssist", title: "车道保持辅助", options: nil),
-            Item(key: "setting.usm.driverAssistance.forwardSafety", title: "前向安全",
-                 options: [0: "碰撞警告", 1: "防碰辅助"]),
-            Item(key: "setting.usm.driverAssistance.blindSpotSafety", title: "盲点安全",
-                 options: [0: "碰撞警告", 1: "防碰辅助"]),
-        ]),
+        ("座椅/方向盘 · 高级", ["setting.usm.seatSteeringWheel"]),
+        ("驾驶员辅助 · 高级", [
+            "setting.usm.driverAssistance.SCCResponsiveness",
+            "setting.usm.driverAssistance.drivingAssist.laneFollowingAssist",
+            "setting.usm.driverAssistance.forwardSafety", "setting.usm.driverAssistance.blindSpotSafety"
+        ])
     ]
 
     var body: some View {
-        List {
-            if loading {
-                Section { HStack { Spacer(); ProgressView(); Spacer() } }
-            } else if let errorText {
+        DSList {
+            if loading && snapshot == nil {
+                Section { ProgressView("正在读取车辆设定…") }
+            }
+            if let status {
                 Section {
-                    VStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        Text(errorText).font(.caption).multilineTextAlignment(.center)
-                    }
+                    Label(status, systemImage: statusIsError ? "exclamationmark.circle" : "checkmark.circle")
+                        .font(.footnote)
                 }
-            } else if setup.isEmpty {
+            }
+            if snapshot == nil, let history {
                 Section {
-                    Text("未读取到已保存的车辆设定。").font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                ForEach(sections, id: \.title) { sec in
-                    let rows = sec.items.filter { setup[$0.key] != nil }
-                    if !rows.isEmpty {
-                        Section(sec.title) {
-                            ForEach(rows, id: \.key) { item in
-                                editorRow(item)
-                            }
+                    DisclosureGroup("本机历史设定（只读）") {
+                        ForEach(history.rows.indices, id: \.self) { index in
+                            let row = history.rows[index]
+                            DSInfoRow(row.title, value: row.value)
                         }
                     }
+                    Text("记录于\(ChinaDisplayTime.record(history.date))，原记录未标明账号和车辆。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("刷新当前车辆设定") { Task { await load() } }.disabled(loading)
                 }
             }
-
-            ForEach(advancedSections, id: \.title) { sec in
-                let rows = sec.items.filter { setup[$0.key] != nil }
-                if !rows.isEmpty {
-                    Section(sec.title) {
-                        ForEach(rows, id: \.key) { item in editorRow(item) }
+            if let snapshot {
+                Section {
+                    if let fetchedAt { DSInfoRow("上次获取", value: ChinaDisplayTime.record(fetchedAt)) }
+                    DSInfoRow("同步状态", value: syncLabel(snapshot.syncState))
+                    if let version = snapshot.metadataVersion { DSInfoRow("菜单版本", value: version) }
+                }
+                let visible = snapshot.rows.filter { !excluded.contains($0.key) && !$0.isNotApplicable }
+                let byKey = Dictionary(uniqueKeysWithValues: visible.map { ($0.key, $0) })
+                ForEach(sections.indices, id: \.self) { index in
+                    let group = sections[index]
+                    let rows = group.keys.compactMap { byKey[$0] }
+                    if !rows.isEmpty {
+                        Section(group.title) { ForEach(rows) { editorRow($0) } }
                     }
                 }
-            }
-            if setup.values.contains(where: { _ in true }) {
-                Section {
-                } footer: {
-                    Text("「高级」分组的项官方 App 未对本车显示，但设定文件里存在。写入同样走云端队列；若车机不支持，可能被忽略。")
+                let known = Set(sections.flatMap(\.keys))
+                let other = visible.filter { !known.contains($0.key) }
+                if !other.isEmpty {
+                    Section("其他设定") { ForEach(other) { editorRow($0) } }
                 }
             }
-
             Section {
                 Button {
                     showOfficialWeb = true
@@ -127,228 +88,289 @@ struct KiaCpwWebView: View {
                     Label("打开官方网页版设定", systemImage: "safari")
                 }
             } footer: {
-                Text("当前车辆设定文件版本 \(version)。官方网页版需要 2.0 元数据，若本车为 1.0 会显示空白，属正常。")
+                if snapshot?.usesNativeProfile == true {
+                    Text("车辆设定 1.0.0")
+                } else if let snapshot {
+                    Text("车辆设定 \(snapshot.profileVersion ?? "未知") · 菜单 \(snapshot.metadataVersion ?? "未取得")")
+                }
+            }
+            if let snapshot {
+                let unavailable = snapshot.rows.filter {
+                    excluded.contains($0.key) || $0.isNotApplicable
+                }
+                if !unavailable.isEmpty {
+                    Section {
+                        DisclosureGroup("本车不适用（\(unavailable.count) 项）") {
+                            ForEach(unavailable) { row in
+                                DSInfoRow(row.title == row.key ? "未命名设定" : row.title, value: "不适用")
+                            }
+                        }
+                    }
+                }
             }
         }
+        .disabled(saving)
         .safeAreaInset(edge: .bottom) {
-            if changed {
+            if snapshot != nil {
                 VStack(spacing: 6) {
                     Button {
                         Task { await save() }
                     } label: {
-                        HStack {
-                            if saving { ProgressView().padding(.trailing, 6) }
-                            Text(saving ? "正在下发…" : "保存并下发到车机")
-                                .frame(maxWidth: .infinity)
+                        HStack(spacing: 8) {
+                            if saving { ProgressView() }
+                            Text(saving ? "正在提交…" : "向车辆传送")
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .controlSize(.large)
-                    .disabled(saving)
-                    Text("写入云端待应用变更，车机下次同步时生效")
+                    .disabled(draft.isEmpty || saving || loading || mustRefresh)
+                    Text(mustRefresh ? "请下拉刷新后重新选择" : "先保存到云端，车机同步后生效")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-                .background(.regularMaterial)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if let toast {
-                HStack(spacing: 6) {
-                    Image(systemName: toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(toastIsError ? .orange : .green)
-                    Text(toast)
-                        .font(.caption)
-                        .multilineTextAlignment(.leading)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    .padding(.bottom, 20)
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.toast = nil }
-                    }
+                .padding(.vertical, 8)
+                .glassEffect(.regular, in: .rect)
             }
         }
         .navigationTitle("用户设定")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
-        .task { await load() }
+        .refreshable { await load(forceProfile: true) }
+        .manualCloudRead("用户设定", restore: restore) { await load() }
         .sheet(isPresented: $showOfficialWeb) {
-            NavigationView {
+            NavigationStack {
                 OfficialCpwPage(vehicle: vehicle)
-                    .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button("完成") { showOfficialWeb = false } } }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("完成") { showOfficialWeb = false }
+                        }
+                    }
             }
             .presentationDetents([.large])
         }
     }
 
-    /// 一行设定：官方 UI = 总开关；带档位的项 = 总开关 + 开启后选择档位
     @ViewBuilder
-    private func editorRow(_ item: Item) -> some View {
-        let v = draft[item.key] ?? -1
-        let isPending = pendingKeys.contains(item.key)
-
-        if let options = item.options {
-            let on = v == 1 || v == 2
-            VStack(alignment: .leading, spacing: 8) {
+    private func editorRow(_ row: KiaCPWSettings.Row) -> some View {
+        let value = draft[row.key] ?? row.rawValue
+        let choices = editableChoices(row)
+        let off = choices.first { ["关闭", "关", "off", "disabled"].contains($0.title?.lowercased() ?? "") }
+        let active = choices.filter { $0.code != off?.code }
+        VStack(alignment: .leading, spacing: 8) {
+            if row.isNotApplicable {
                 HStack {
-                    Toggle(isOn: Binding(
-                        get: { on },
-                        // 关闭 → 0；开启 → 保持原档位，未设过则用第一个档位
-                        set: { newOn in
-                            if newOn {
-                                draft[item.key] = (v == 2 || v == 1) ? v : 1
-                            } else {
-                                draft[item.key] = 0
-                            }
-                        }
-                    )) {
-                        HStack(spacing: 6) {
-                            Text(item.title)
-                            pendingBadge(isPending)
-                        }
-                    }
+                    rowTitle(row)
+                    Spacer()
+                    Text("不适用").foregroundStyle(.secondary)
                 }
-                if on {
-                    Picker("档位", selection: Binding(
-                        get: { draft[item.key] ?? 1 },
-                        set: { draft[item.key] = $0 }
-                    )) {
-                        ForEach(options.keys.sorted(), id: \.self) { k in
-                            Text(options[k] ?? "\(k)").tag(k)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.leading, 2)
+            } else if let off, let first = active.first, choices.contains(where: { $0.code == value }) {
+                Toggle(isOn: Binding(get: { value != off.code }, set: { on in
+                    let prior = active.first { $0.code == row.rawValue }?.code
+                    select(on ? (prior ?? first.code) : off.code, for: row)
+                })) {
+                    rowTitle(row)
                 }
-                if v != 0 && v != 1 && v != 2 {
-                    Text("当前值 \(v)（未设置/不支持）").font(.caption2).foregroundStyle(.secondary)
+                if value != off.code && active.count > 1 {
+                    optionsPicker(active, value: value, row: row)
                 }
-            }
-            .padding(.vertical, 2)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: Binding(
-                    get: { v == 1 },
-                    set: { draft[item.key] = $0 ? 1 : 0 }
-                )) {
-                    HStack(spacing: 6) {
-                        Text(item.title)
-                        pendingBadge(isPending)
-                    }
-                }
-                if v != 0 && v != 1 {
-                    Text("当前值 \(v)（非开/关两态，保持原值直到你修改）")
+            } else if !choices.isEmpty {
+                rowTitle(row)
+                optionsPicker(choices, value: value, row: row)
+                if !choices.contains(where: { $0.code == value }) {
+                    Text("车辆返回的设定暂时无法识别")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
+            } else {
+                HStack {
+                    rowTitle(row)
+                    Spacer()
+                    Text(row.label ?? "含义待确认").foregroundStyle(.secondary)
+                }
+                Text(row.matchesDefinition ? "当前菜单没有可选值" : "当前菜单没有此项定义")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .padding(.vertical, 2)
+        }
+        .padding(.vertical, 2)
+        .disabled(mustRefresh || loading || (snapshot?.usesNativeProfile == true && row.key == KiaCPWSettings.mirrorApproach && !mirrorEnabled))
+    }
+
+    private var mirrorEnabled: Bool {
+        let key = KiaCPWSettings.mirrorUnlock
+        return (draft[key] ?? snapshot?.rows.first { $0.key == key }?.rawValue) == "1"
+    }
+
+    private func editableChoices(_ row: KiaCPWSettings.Row) -> [KiaCPWSettings.Row.Option] {
+        guard !row.isNotApplicable else { return [] }
+        return row.options.filter { option in
+            option.title != nil && row.options.filter { $0.code == option.code }.count == 1
         }
     }
 
-    @ViewBuilder
-    private func pendingBadge(_ show: Bool) -> some View {
-        if show {
-            Text("待应用")
-                .font(.caption2)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.orange.opacity(0.15), in: Capsule())
-                .foregroundStyle(.orange)
+    private func syncLabel(_ state: KiaCPWSettings.SyncState) -> String {
+        switch state {
+        case .synced: "已同步"
+        case .pendingApply: "待车辆同步"
+        case .neverApplied: "无同步记录"
         }
     }
 
-    private func describe(_ item: Item) -> String {
-        guard let v = (setup[item.key] as? NSNumber)?.intValue else { return "—" }
-        if let options = item.options {
-            return options[v] ?? "未设置(\(v))"
-        }
-        switch v {
-        case 0: return "关闭"
-        case 1: return "开启"
-        default: return "未设置(\(v))"
+    private func rowTitle(_ row: KiaCPWSettings.Row) -> some View {
+        HStack(spacing: 6) {
+            let title = row.title == row.key ? "未命名设定" : row.title
+            Label(title, systemImage: DSInfoRow.icon(for: title))
+            if row.pending {
+                Text("待应用")
+                    .font(.caption2)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.orange.opacity(0.15), in: Capsule())
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
-    private func load() async {
+    private func optionsPicker(_ choices: [KiaCPWSettings.Row.Option], value: String,
+                               row: KiaCPWSettings.Row) -> some View {
+        Picker("档位", selection: Binding(get: { value }, set: { select($0, for: row) })) {
+            if !choices.contains(where: { $0.code == value }) {
+                Text("原值").tag(value)
+            }
+            ForEach(choices, id: \.code) { option in
+                Text(option.title ?? option.code).tag(option.code)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityLabel(row.title + "档位")
+    }
+
+    private func select(_ value: String, for row: KiaCPWSettings.Row) {
+        draft[row.key] = value == row.rawValue ? nil : value
+        if let snapshot, snapshot.usesNativeProfile, row.key == KiaCPWSettings.mirrorUnlock, value == "0",
+           !excluded.contains(KiaCPWSettings.mirrorApproach),
+           let approach = snapshot.rows.first(where: { $0.key == KiaCPWSettings.mirrorApproach }),
+           !approach.options.isEmpty {
+            draft[approach.key] = approach.rawValue == "0" ? nil : "0"
+        }
+    }
+
+    private func restore() -> Bool {
+        if let cached = vehicle.offlinePages.load("cpw", as: KiaCPWSettings.self),
+           !cached.value.rows.isEmpty {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-AuditPassiveReads") { NSLog("[K5Cache] restored scoped settings") }
+            #endif
+            snapshot = cached.value
+            fetchedAt = cached.date
+            excluded = vehicle.account?.cachedChinaProfile(for: vehicle)?.excludedCPWKeys ?? []
+            loading = false
+            return true
+        }
+        let url = URL.documentsDirectory.appendingPathComponent("k5-cpw-native-check.json")
+        if vehicle.isK5, let data = try? Data(contentsOf: url), let old = KiaCPWSettings.LocalHistory(data: data) {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-AuditPassiveReads") { NSLog("[K5Cache] historical rows %d", old.rows.count) }
+            #endif
+            history = old
+            loading = false
+            return true
+        }
+        return false
+    }
+
+    private func persist(_ value: KiaCPWSettings) {
+        let date = Date()
+        fetchedAt = date
+        if !vehicle.offlinePages.save(value, as: "cpw", date: date) {
+            status = "已获取设定，但未能保存到本机"
+            statusIsError = true
+        }
+    }
+
+    private func load(forceProfile: Bool = false) async {
+        guard !saving, !loading else { return }
         loading = true
         defer { loading = false }
-        guard let account = vehicle.account else { errorText = "账号未就绪"; return }
-        if let entry = await account.fetchChinaUserSetupEntry(vehicleId: vehicle.regId) {
-            // 待应用变更叠加在已应用值之上：审计上 present 是旧值，pending 才是用户最新选择
-            var merged = entry.values
-            var pend = Set<String>()
-            for (k, v) in entry.pending where k.hasPrefix("setting.") {
-                merged[k] = v
-                if (entry.values[k] as? NSNumber)?.intValue != (v as? NSNumber)?.intValue {
-                    pend.insert(k)
-                }
+        guard let account = vehicle.account else {
+            status = "账号未就绪"; statusIsError = true
+            return
+        }
+        do {
+            let result = try await account.readCPWSettings(vehicleId: vehicle.regId)
+            guard !result.rows.isEmpty else { throw KiaCPWSettings.Failure.missingProfile }
+            if result.metadataUnavailable, !result.usesNativeProfile, snapshot?.metadataUnavailable == false {
+                throw KiaCPWSettings.Failure.invalidResponse
             }
-            NSLog("%@", "[UserSetup] present=\(entry.values.count) pending=\(entry.pending.count) diff=\(pend.count) version=\(entry.version)")
-            setup = merged
-            version = entry.version
-            fileName = entry.fileName
-            pendingKeys = pend
-            draft = merged.compactMapValues { ($0 as? NSNumber)?.intValue }
-            errorText = nil
-        } else if setup.isEmpty {
-            errorText = "无法读取车辆设定（登录凭证或服务暂不可用），下拉可重试。"
+            let profile = try? await account.fetchChinaVehicleProfile(vin: vehicle.vin, modelContext: context, force: forceProfile)
+            try Task.checkCancellation()
+            if let profile = profile ?? account.cachedChinaProfile(for: vehicle) { excluded = profile.excludedCPWKeys }
+            snapshot = result
+            VehicleMirrorPreferences.shared.observe(result, vehicleID: vehicle.regId)
+            draft = [:]
+            mustRefresh = false
+            statusIsError = result.metadataUnavailable && !result.usesNativeProfile
+            status = statusIsError ? "菜单暂不可用，已显示原始代码" : nil
+            persist(result)
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("k5-cpw-native-check") {
+                saveCheckReport(result)
+            }
+            #endif
+        } catch is CancellationError {
+            return
+        } catch {
+            status = error.localizedDescription
+            statusIsError = true
         }
     }
 
     private func save() async {
-        guard let account = vehicle.account else { return }
+        guard !saving, !draft.isEmpty, !mustRefresh, let snapshot, let account = vehicle.account else { return }
         saving = true
-        toastIsError = false
         defer { saving = false }
-        // 关键：draft 是「present 叠加 pending 后」的完整 12 项，直接整体回写。
-        // 之前从 setup（已被合并覆盖）派生，会把 pending 里用户刚改的值又写回旧的 present 值。
-        var values: [String: Any] = [:]
-        for (k, v) in draft { values[k] = v }
-        // 补上本轮未参与编辑但存在于设定文件里的键（防御性）
-        for (k, v) in setup where values[k] == nil { values[k] = v }
-        values["setting"] = [String: Any]()   // 清理历史残留的嵌套键
-        NSLog("%@", "[UserSetup] save values=\(values.compactMapValues { ($0 as? NSNumber)?.intValue }.sorted { $0.key < $1.key })")
-        let (ok, msg) = await account.saveChinaUserSetup(
-            vehicleId: vehicle.regId, values: values,
-            metaDataVersion: version, fileName: fileName)
-        NSLog("%@", "[UserSetup] save ok=\(ok) msg=\(msg)")
-
-        guard ok else {
-            toastIsError = true
-            toast = msg
-            return
-        }
-
-        // 回读校验：服务端可能返回 S 但丢弃提交值（实测存在该行为），
-        // 只有云端实际存下的值与提交值一致，才能说"已下发"。
-        var mismatch: [String] = []
-        if let entry = await account.fetchChinaUserSetupEntry(vehicleId: vehicle.regId) {
-            for (k, v) in values where k.hasPrefix("setting.") {
-                let sent = (v as? NSNumber)?.intValue
-                let stored = (entry.pending[k] as? NSNumber)?.intValue
-                    ?? (entry.values[k] as? NSNumber)?.intValue
-                if let sent, let stored, sent != stored {
-                    mismatch.append("\(k.split(separator: ".").last ?? "") \(stored)")
-                }
-            }
-            var merged = entry.values
-            for (k, v) in entry.pending where k.hasPrefix("setting.") { merged[k] = v }
-            setup = merged
-            draft = merged.compactMapValues { ($0 as? NSNumber)?.intValue }
-            pendingKeys = Set(entry.pending.keys.filter { $0.hasPrefix("setting.") })
-        }
-
-        if mismatch.isEmpty {
-            toastIsError = false
-            toast = "已下发，待车机应用"
-        } else {
-            toastIsError = true
-            toast = "云端未接受本次修改（仍为 \(mismatch.prefix(3).joined(separator: "、"))）。该通道当前无法写入，请使用官方 App 修改。"
-            NSLog("%@", "[UserSetup] server ignored submitted values: \(mismatch)")
+        do {
+            let saved = try await account.updateCPWSettings(vehicleId: vehicle.regId, baseline: snapshot, changes: draft)
+            self.snapshot = saved
+            VehicleMirrorPreferences.shared.observe(saved, vehicleID: vehicle.regId)
+            draft = [:]
+            status = "设置已提交，将在车辆下次启动时同步"
+            statusIsError = false
+            persist(saved)
+        } catch is CancellationError {
+            status = "已取消，设定未发送"
+            statusIsError = false
+        } catch let error as RemoteControlAuth.Failure {
+            status = error.localizedDescription
+            statusIsError = true
+        } catch {
+            mustRefresh = true
+            status = error.localizedDescription
+            statusIsError = true
         }
     }
+
+    #if DEBUG
+    private func saveCheckReport(_ settings: KiaCPWSettings) {
+        let rows: [[String: Any]] = settings.rows.map { row in
+            var value: [String: Any] = [
+                "key": row.key, "title": row.title, "matched": row.matchesDefinition,
+                "pending": row.pending, "optionCount": row.options.count,
+                "editable": !editableChoices(row).isEmpty, "isNotApplicable": row.isNotApplicable
+            ]
+            if Int(row.rawValue) != nil { value["code"] = row.rawValue }
+            value["label"] = row.label
+            return value
+        }
+        let report: [String: Any] = [
+            "capturedAt": ISO8601DateFormatter().string(from: Date()),
+            "profileVersion": settings.profileVersion ?? "",
+            "metadataVersion": settings.metadataVersion ?? "",
+            "metadataUnavailable": settings.metadataUnavailable,
+            "syncState": settings.syncState.rawValue,
+            "rows": rows
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: URL.documentsDirectory.appendingPathComponent("k5-cpw-native-check.json"), options: .atomic)
+    }
+    #endif
 }
 
 // MARK: - 官方网页版（该车可能因版本不兼容而空白）
@@ -368,7 +390,6 @@ private struct OfficialCpwPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(edges: .bottom)
         .navigationTitle("官方设定页")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -398,7 +419,6 @@ private struct CpwRepresentable: UIViewRepresentable {
         wv.navigationDelegate = context.coordinator
         wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         wv.translatesAutoresizingMaskIntoConstraints = true
-        wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.load(URLRequest(url: url))
         return wv
     }
@@ -408,6 +428,23 @@ private struct CpwRepresentable: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
+        private let navigationLog = WebNavigationLog()
+        func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            navigationLog.begin(action)
+            return .allow
+        }
+        func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            if response.isForMainFrame {
+                navigationLog.finish(status: (response.response as? HTTPURLResponse)?.statusCode)
+            }
+            return .allow
+        }
+
+        func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            navigationLog.finish(failure: "网页加载失败")
+            onLoading(false)
+        }
+
         let onLoading: (Bool) -> Void
         init(onLoading: @escaping (Bool) -> Void) { self.onLoading = onLoading }
         func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) { onLoading(true) }

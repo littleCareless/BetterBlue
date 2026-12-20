@@ -187,8 +187,6 @@ class AppSettings {
     private let widgetRefreshIntervalKey = "WidgetRefreshInterval"
     private let debugModeEnabledKey = "DebugModeEnabled"
     private let liveActivitiesEnabledKey = "LiveActivitiesEnabled"
-    private let nightlyChargeCheckEnabledKey = "NightlyChargeCheckEnabled"
-    private let nightlyChargeCheckMinutesKey = "NightlyChargeCheckMinutes"
 
     var preferredDistanceUnit: Distance.Units {
         didSet {
@@ -345,26 +343,6 @@ class AppSettings {
         }
     }
 
-    /// Check each night whether an EV has started charging and, if so,
-    /// start its Live Activity — without the app having to be opened.
-    var nightlyChargeCheckEnabled: Bool {
-        didSet {
-            userDefaults.set(nightlyChargeCheckEnabled, forKey: nightlyChargeCheckEnabledKey)
-        }
-    }
-
-    /// The nightly check's time in minutes after midnight, or nil to run
-    /// 5 minutes after the first EV's off-peak start.
-    var nightlyChargeCheckMinutes: Int? {
-        didSet {
-            if let nightlyChargeCheckMinutes {
-                userDefaults.set(nightlyChargeCheckMinutes, forKey: nightlyChargeCheckMinutesKey)
-            } else {
-                userDefaults.removeObject(forKey: nightlyChargeCheckMinutesKey)
-            }
-        }
-    }
-
     private init() {
         #if targetEnvironment(simulator)
             isSimulator = true
@@ -422,8 +400,6 @@ class AppSettings {
 
         // Live Activities is a beta feature, disabled by default
         liveActivitiesEnabled = userDefaults.bool(forKey: liveActivitiesEnabledKey)
-        nightlyChargeCheckEnabled = userDefaults.bool(forKey: nightlyChargeCheckEnabledKey)
-        nightlyChargeCheckMinutes = userDefaults.object(forKey: nightlyChargeCheckMinutesKey) as? Int
 
         // Start sync store and listen for changes from other devices
         syncStore.performSync()
@@ -483,6 +459,8 @@ class AppSettings {
     }
 
     private func requestNotificationPermission() async {
+        // 调试参数：跳过通知授权弹窗（UI 自动化验证用）
+        guard !ProcessInfo.processInfo.arguments.contains("-SkipNotificationPrompt") else { return }
         #if canImport(UserNotifications)
             do {
                 let granted = try await UNUserNotificationCenter.current()

@@ -80,7 +80,7 @@ struct SurroundViewToggle: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
-        Toggle("环视影像", isOn: Binding(
+        Toggle("环视影像", systemImage: "camera", isOn: Binding(
             get: { bbVehicle.surroundViewEnabled },
             set: { newValue in
                 bbVehicle.surroundViewOverride = newValue
@@ -104,7 +104,7 @@ struct OptionalFeaturesInfoButton: View {
             showingInfo = true
         } label: {
             Image(systemName: "info.circle")
-                .foregroundColor(.blue)
+                .foregroundStyle(DSColor.accent)
                 .expandedTapTarget()
         }
         .buttonStyle(.plain)
@@ -133,45 +133,34 @@ struct OptionalFeaturesInfoSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     SettingDescription(
-                        title: "About these settings",
-                        text: "BetterBlue works out what your vehicle supports from what "
-                            + "the service reports about it. That guess is occasionally "
-                            + "wrong either way, so each switch starts from the guess and "
-                            + "stays wherever you put it."
+                        title: "功能显示设置",
+                        text: "应用根据车辆上报的配置决定显示哪些控制项。如果与实车不符，可以手动调整。更改后会保留你的选择，不会改变车辆硬件。"
                     )
 
                     if includesSurroundView {
                         SettingDescription(
-                            title: "Surround View",
-                            text: "Shows the 360° camera images your vehicle captures and "
-                                + "uploads on request — the same ones the MyHyundai / Kia "
-                                + "Connect app shows. It's on by default for newer vehicles "
-                                + "(generation 3+), which are the ones likely to have the "
-                                + "cameras. Turn it off if your vehicle doesn't."
+                            title: "环视影像",
+                            text: "显示车辆摄像头上传的全景影像。车辆没有配备环视摄像头时，可关闭此项。"
                         )
                     }
 
                     if includesClimate {
                         SettingDescription(
-                            title: "Seat Heat Controls",
-                            text: "Seat heating and cooling controls are available for newer "
-                                + "vehicles (generation 3+). If the MyHyundai / Kia Connect "
-                                + "app supports enabling seat heat / cooling, BetterBlue "
-                                + "should be able to set it as well."
+                            title: "座椅加热与通风",
+                            text: "在空调设置中显示座椅控制项。可调座位和档位取决于车辆配置。"
                         )
 
                         SettingDescription(
-                            title: "Show Climate Duration",
-                            text: "Newer vehicles (generation 3+) support setting a duration "
-                                + "for climate control. If the MyHyundai / Kia Connect app "
-                                + "supports setting a climate duration, BetterBlue should be "
-                                + "able to set it as well."
+                            title: "空调运行时长",
+                            text: "在空调设置中显示运行时长。车辆支持时，可选择远程启动后空调运行多少分钟。"
                         )
                     }
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .dsSafeScrollEdges()
+            .background(DSPageBackdrop())
             .navigationTitle("可选功能")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

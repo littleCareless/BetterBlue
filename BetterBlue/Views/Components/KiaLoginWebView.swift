@@ -54,6 +54,7 @@ struct KiaLoginWebView: View {
     @State private var method: Method?
     @State private var loading = true
     @State private var errorText: String?
+    @State private var loginUUID = KiaChinaAPIClient.deviceUuid()
     @State private var finished = false
 
     init(method: Method? = nil,
@@ -92,7 +93,7 @@ struct KiaLoginWebView: View {
     }
 
     private var methodChooser: some View {
-        List {
+        DSList {
             Section {
                 ForEach(Method.allCases) { m in
                     Button { select(m) } label: {
@@ -164,10 +165,9 @@ struct KiaLoginWebView: View {
                                     onBundleJSON: handleBundle,
                                     onHTML: handleHTML,
                                     onLoading: { loading = $0 })
-                .ignoresSafeArea(edges: .bottom)
             if loading {
                 ProgressView("加载官方登录页…").padding()
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
             }
             if let errorText {
                 VStack(spacing: 12) {
@@ -176,14 +176,14 @@ struct KiaLoginWebView: View {
                     Button("返回重选") { method = nil; self.errorText = nil }
                 }
                 .padding(24)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
                 .padding(32)
             }
         }
     }
 
     private func startURL(_ m: Method) -> URL? {
-        let uuid = KiaChinaAPIClient.deviceUuid()
+        let uuid = loginUUID
         switch m {
         case .sms:      return chinaClient.smsLoginURL(deviceUuid: uuid)
         case .password: return chinaClient.passwordLoginURL(deviceUuid: uuid)
@@ -196,7 +196,7 @@ struct KiaLoginWebView: View {
         guard !finished else { return }
         Task {
             do {
-                let token = try await chinaClient.finishFromBundleJSON(json)
+                let token = try await chinaClient.finishFromBundleJSON(json, loginUUID: loginUUID)
                 await MainActor.run {
                     finished = true
                     loading = false
@@ -213,7 +213,7 @@ struct KiaLoginWebView: View {
         guard !finished else { return }
         Task {
             do {
-                let token = try await chinaClient.finishFromRedirectHTML(html)
+                let token = try await chinaClient.finishFromRedirectHTML(html, loginUUID: loginUUID)
                 await MainActor.run {
                     finished = true
                     loading = false
@@ -230,7 +230,7 @@ struct KiaLoginWebView: View {
         guard !finished else { return }
         Task {
             do {
-                let token = try await chinaClient.loginWithWebCode(code)
+                let token = try await chinaClient.loginWithWebCode(code, loginUUID: loginUUID)
                 await MainActor.run {
                     finished = true
                     loading = false
@@ -310,6 +310,19 @@ private struct KiaWebViewRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        private let navigationLog = WebNavigationLog()
+        func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            if response.isForMainFrame {
+                navigationLog.finish(status: (response.response as? HTTPURLResponse)?.statusCode)
+            }
+            return .allow
+        }
+
+        func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            navigationLog.finish(failure: "网页加载失败")
+            onLoading(false)
+        }
+
         let onCode: (String) -> Void
         let onBundleJSON: (String) -> Void
         let onHTML: (String) -> Void
@@ -332,7 +345,7 @@ private struct KiaWebViewRepresentable: UIViewRepresentable {
                   let body = message.body as? [String: Any] else { return }
             let name = (body["name"] as? String) ?? ""
             let payload = (body["payload"] as? String) ?? ""
-            KLog("bridge \(name): \(payload.prefix(300))")
+            KLog("bridge \(name)")
             switch name {
             case "CommonResult", "LoginResult":
                 if payload.contains("uarsToken") || payload.contains("ccspToken") {
@@ -354,7 +367,7 @@ private struct KiaWebViewRepresentable: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             onLoading(false)
             let u = webView.url?.absoluteString ?? ""
-            KLog("didFinish: \(u)")
+            KLog("网页加载完成")
             // 兜底：回调页里可能内嵌 bundle
             if u.contains("loginCallback") || u.contains("code=") {
                 webView.evaluateJavaScript("document.documentElement.outerHTML") { result, error in
@@ -369,20 +382,21 @@ private struct KiaWebViewRepresentable: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             onLoading(false)
-            KLog("didFail: \(error)")
+            KLog("网页加载失败")
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
             let s = url.absoluteString
-            KLog("navigate: \(s)")
+            KLog("网页导航")
             // 非 http(s) 的 scheme（如 weixin://）交给系统
             if let scheme = url.scheme?.lowercased(), scheme != "http", scheme != "https", scheme != "about" {
                 decisionHandler(.cancel)
                 UIApplication.shared.open(url)
                 return
             }
+            navigationLog.begin(navigationAction)
             if s.contains("loginCallback.do") {
                 if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                     let q = comps.queryItems ?? []
@@ -396,5 +410,29 @@ private struct KiaWebViewRepresentable: UIViewRepresentable {
             }
             decisionHandler(.allow)
         }
+    }
+}
+
+/// WebKit exposes navigation callbacks, not its private subresource transactions.
+/// Store only the origin and method. Never retain login callbacks or POST data.
+@MainActor
+final class WebNavigationLog {
+    private var pending: (URLRequest, Date)?
+
+    func begin(_ action: WKNavigationAction) {
+        guard action.targetFrame?.isMainFrame == true, let url = action.request.url,
+              let scheme = url.scheme, ["https", "http"].contains(scheme), let host = url.host,
+              let origin = URL(string: scheme + "://" + host) else { return }
+        finish(failure: "导航已替换")
+        var request = URLRequest(url: origin)
+        request.httpMethod = action.request.httpMethod
+        pending = (request, Date())
+    }
+
+    func finish(status: Int? = nil, failure: String? = nil) {
+        guard let (request, start) = pending else { return }
+        pending = nil
+        DirectHTTPLog.record(request, account: nil, type: .webNavigation, start: start,
+                             status: status, failure: failure)
     }
 }

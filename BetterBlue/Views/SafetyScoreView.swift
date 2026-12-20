@@ -1,134 +1,157 @@
-//
-//  SafetyScoreView.swift
-//  驾驶洞察（Driving Insights）—— 与车辆诊断（Auto Care）分离
-//
-//  事实基线（见 07-docs/AUTOCARE_VERIFICATION.md / AUTOCARE_AUTH_RESEARCH.md）：
-//  · 官方「安全驾驶评分」由云端服务计算，当前会话接口不可达（nccw getSafeDrivingPoint → 5001）
-//  · drvhistory / monthlyreport 在本车 2.0 会话返回空数据
-//  → 因此本页不生成任何分数，只展示接口真实返回；无数据即显示不可用。
-//
-
 import BetterBlueKit
 import SwiftUI
 
 struct SafetyScoreView: View {
     let vehicle: BBVehicle
-    @State private var raw: [String: Any] = [:]
-    @State private var loading = true
-
-    private var info: [[String: Any]] { (raw["drivingInfo"] as? [[String: Any]]) ?? [] }
-    private var detail: [[String: Any]] { (raw["drivingInfoDetail"] as? [[String: Any]]) ?? [] }
-
-    /// 只有真正带了统计字段才算有数据（drivingInfo 里可能只有 drivingPeriod）
-    private var hasUsableData: Bool {
-        info.contains { $0["calculativeOdo"] != nil || $0["totalPwrCsp"] != nil }
-            || !detail.isEmpty
-    }
+    @State private var scoreDate: Date?
+    @State private var historyDate: Date?
+    @State private var restored = false
+    @State private var score: KiaNccwService.DrivingScore?
+    @State private var history: [KiaNccwService.Month] = []
+    @State private var scoreError: String?
+    @State private var historyError: String?
+    @State private var loading = false
+    @State private var showHours = false
 
     var body: some View {
-        List {
-            // 1) 评分：明确不可用，绝不编造
-            Section {
-                HStack(spacing: 12) {
-                    Image(systemName: "lock.slash")
-                        .font(.title2).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("安全驾驶评分 暂不可用").font(.headline)
-                        Text("该分数由官方云端服务计算，当前版本未获得可用接口。")
-                            .font(.caption).foregroundStyle(.secondary)
+        DSList {
+            Section("安全驾驶评分") {
+                queryStatus(date: scoreDate, error: scoreError)
+                if let score {
+                    HStack {
+                        Label(score.reportMonth.map(ChinaDisplayTime.month) ?? "评分", systemImage: "shield.checkered")
+                        Spacer()
+                        Text(format(score.score))
+                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                            .monospacedDigit()
                     }
+                    .foregroundStyle(DSColor.accent)
+                    .padding(.vertical, 6)
+                    DSInfoRow("用户百分位", value: format(score.userPercentile, suffix: "%"))
+                    DSInfoRow("车辆百分位", value: format(score.vehiclePercentile, suffix: "%"))
+                    DSInfoRow("参与统计人数", value: format(score.driverCount))
+                    DSInfoRow("行驶时间", value: format(score.drivingHours, suffix: " 小时"))
+                    DSInfoRow("行驶距离", value: format(score.distance, suffix: " km"))
+                } else {
+                    Label(scoreDate == nil ? "暂无本地评分，点右上角刷新获取。" : "上次查询未返回评分", systemImage: "shield.checkered")
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("评分")
-            } footer: {
-                Text("本地不会根据急加速/急刹车等行为推算分数，以免与官方评分混淆。")
             }
-
-            // 2) 官方页面入口（页面自身决定是否显示数据）
-            Section {
-                NavigationLink {
-                    KiaNccwWebView(vehicle: vehicle)
-                } label: {
-                    Label("打开官方车辆关怀页面", systemImage: "safari")
+            Section("月度对比") {
+                if history.count > 1 {
+                    VStack {
+                        Picker("统计指标", selection: $showHours) {
+                            Text("行驶里程").tag(false)
+                            Text("行驶时长").tag(true)
+                        }.pickerStyle(.segmented)
+                        DSComparisonChart(samples: history.compactMap { month in
+                            guard let value = showHours ? month.hours : month.distance else { return nil }
+                            return .init(id: month.id, label: ChinaDisplayTime.month(month.label), value: value)
+                        }, unit: showHours ? "小时" : "km")
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    Label("至少需要两个月的记录才能对比", systemImage: "chart.bar")
+                        .foregroundStyle(.secondary)
                 }
-            } footer: {
-                Text("官方 H5 页面；若该车未开通评分服务，页面只显示评分规则说明。")
             }
-
-            // 3) 驾驶统计：仅展示接口真实返回
-            if loading {
-                Section { HStack { Spacer(); ProgressView(); Spacer() } }
-            } else if hasUsableData {
-                if !info.isEmpty {
-                    Section("周期汇总") {
-                        ForEach(Array(info.enumerated()), id: \.offset) { _, i in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(periodName(i["drivingPeriod"])).font(.headline)
-                                    Spacer()
-                                    Text(km(i["calculativeOdo"])).monospacedDigit()
-                                }
-                                HStack(spacing: 12) {
-                                    Text("能耗 \(num(i["totalPwrCsp"]))")
-                                    Text("回收 \(num(i["regenPwr"]))")
-                                }.font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+            KiaPageReadings(vehicle, .score)
+            Section("安全驾驶历史") {
+                queryStatus(date: historyDate, error: historyError)
+                if history.isEmpty {
+                    Label(historyDate == nil ? "暂无本地驾驶记录" : "上次查询未返回驾驶记录", systemImage: "calendar")
+                        .foregroundStyle(.secondary)
                 }
-                if !detail.isEmpty {
-                    Section("历史明细") {
-                        ForEach(Array(detail.enumerated()), id: \.offset) { _, d in
-                            HStack {
-                                Text(shortDate(d["drivingDate"]))
-                                Spacer()
-                                Text(km(d["calculativeOdo"])).monospacedDigit()
-                            }
-                        }
+                ForEach(history) { month in
+                    DisclosureGroup(ChinaDisplayTime.month(month.label)) {
+                        DSInfoRow("行驶时间", value: format(month.hours, suffix: " 小时"))
+                        DSInfoRow("行驶距离", value: format(month.distance, suffix: " km"))
+                        DSInfoRow("急刹车", value: format(month.hardBraking))
+                        DSInfoRow("急加速", value: format(month.hardAcceleration))
+                        DSInfoRow("急转弯", value: format(month.hardCornering))
+                        DSInfoRow("危险驾驶", value: format(month.riskyDriving))
                     }
-                }
-            } else {
-                Section("驾驶统计") {
-                    Text("本车当前周期无驾驶统计（接口返回空）。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
         .navigationTitle("驾驶洞察")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        guard let account = vehicle.account else { return }
-        raw = await account.fetchChinaDriveHistoryFor(vin: vehicle.vin, periodTarget: 1)
-    }
-
-    private func periodName(_ v: Any?) -> String {
-        switch (v as? NSNumber)?.intValue {
-        case 0: return "日"
-        case 1: return "月"
-        case 2: return "累计"
-        default: return "周期"
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if loading {
+                    ProgressView()
+                } else {
+                    Button("刷新驾驶洞察", systemImage: "arrow.clockwise") { Task { await load() } }
+                }
+            }
+        }
+        .onAppear {
+            guard !restored else { return }
+            restored = true
+            let saved = vehicle.offlinePages.load("score", as: KiaNccwService.DrivingScore.self)
+            let months = vehicle.offlinePages.load("history", as: [KiaNccwService.Month].self)
+            score = saved?.value
+            history = months?.value ?? []
+            scoreDate = saved?.date
+            historyDate = months?.date
         }
     }
 
-    private func km(_ v: Any?) -> String {
-        guard let d = (v as? NSNumber)?.doubleValue else { return "—" }
-        return String(format: "%.1f km", d)
+    @ViewBuilder
+    private func queryStatus(date: Date?, error: String?) -> some View {
+        if let date {
+            Text("查询时间 · " + ChinaDisplayTime.record(date)).font(.caption).foregroundStyle(.secondary)
+        }
+        if let error {
+            Text(error).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
-    private func num(_ v: Any?) -> String {
-        guard let d = (v as? NSNumber)?.doubleValue else { return "—" }
-        return String(format: "%.1f", d)
+    private func format(_ value: Double?, suffix: String = "") -> String {
+        value.map { $0.formatted(.number.precision(.fractionLength(0...2))) + suffix } ?? "—"
     }
 
-    private func shortDate(_ v: Any?) -> String {
-        guard let s = v as? String, s.count >= 8 else { return "—" }
-        let y = s.prefix(4), m = s.dropFirst(4).prefix(2), d = s.dropFirst(6).prefix(2)
-        return "\(y)-\(m)-\(d)"
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        guard let account = vehicle.account else {
+            scoreError = "账号未就绪"
+            historyError = scoreError
+            return
+        }
+        scoreError = nil
+        historyError = nil
+        do {
+            if let result = try await account.nccwScore(vin: vehicle.vin) {
+                score = result
+                vehicle.offlinePages.save(result, as: "score")
+                scoreDate = .now
+            } else if score != nil {
+                scoreError = "未返回新评分，已保留上次结果。"
+            } else {
+                scoreDate = .now
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            scoreError = error.localizedDescription
+        }
+        do {
+            try Task.checkCancellation()
+            let months = try await account.nccwHistory(vin: vehicle.vin)
+            guard !months.isEmpty || history.isEmpty else {
+                historyError = "未返回新记录，已保留上次结果。"
+                return
+            }
+            history = months
+            vehicle.offlinePages.save(months, as: "history")
+            historyDate = .now
+        } catch is CancellationError {
+            return
+        } catch {
+            historyError = error.localizedDescription
+        }
     }
 }

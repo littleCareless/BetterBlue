@@ -23,17 +23,8 @@ extension View {
     @ViewBuilder
     func vehicleCardGlassEffect(radius: CGFloat = 12.0) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
-        if #available(iOS 26.0, *) {
-            self
-                .containerShape(shape)
-                .glassEffect(.regular.interactive(), in: shape)
-                .clipShape(shape)
-        } else {
-            // iOS 18 fallback: 近似毛玻璃卡片
-            self
-                .background(.ultraThinMaterial, in: shape)
-                .clipShape(shape)
-        }
+        self.containerShape(shape)
+            .glassEffect(.regular.interactive(), in: shape)
     }
 }
 

@@ -37,7 +37,7 @@ struct HTTPLogView: View {
     }
 
     var body: some View {
-        List {
+        DSList {
             if filteredLogs.isEmpty {
                 ContentUnavailableView(
                     "No HTTP Logs",
@@ -137,11 +137,11 @@ struct HTTPLogRowView: View {
                     .foregroundColor(statusColor)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
 
-                // Timestamp
-                Text(DateFormatter.timeOnlyFormatter.string(from: log.timestamp))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
+
+            Text(ChinaDisplayTime.record(log.timestamp, seconds: true))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
 
             // URL
             HStack {
@@ -190,15 +190,6 @@ struct HTTPLogRowView: View {
         default: return .secondary
         }
     }
-}
-
-private extension DateFormatter {
-    static let timeOnlyFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .medium
-        formatter.dateStyle = .none
-        return formatter
-    }()
 }
 
 #Preview {

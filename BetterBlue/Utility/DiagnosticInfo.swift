@@ -36,7 +36,6 @@ struct DiagnosticInfo {
         let isHidden: Bool
         let sortOrder: Int
         let lastUpdated: Date?
-        let hasEvStatus: Bool
         let hasGasRange: Bool
         let hasLockStatus: Bool
         let hasClimateStatus: Bool
@@ -94,7 +93,6 @@ struct DiagnosticInfo {
                 isHidden: vehicle.isHidden,
                 sortOrder: vehicle.sortOrder,
                 lastUpdated: vehicle.lastUpdated,
-                hasEvStatus: vehicle.evStatus != nil,
                 hasGasRange: vehicle.gasRange != nil,
                 hasLockStatus: vehicle.lockStatus != nil,
                 hasClimateStatus: vehicle.climateStatus != nil,
@@ -307,7 +305,7 @@ struct DiagnosticInfo {
     var formattedOutput: String {
         var output = """
         Diagnostic Information
-        Generated: \(timestamp.formatted())
+        Generated: \(ChinaDisplayTime.record(timestamp))
         Device: \(deviceType)
 
         Summary:
@@ -345,7 +343,7 @@ struct DiagnosticInfo {
         ] {
             if let event {
                 let status = event.succeeded ? "✅" : "❌"
-                output += "• \(label): \(status) at \(event.date.formatted())"
+                output += "• \(label): \(status) at \(ChinaDisplayTime.record(event.date))"
                 if let error = event.error {
                     output += " — \(error)"
                 }
@@ -358,7 +356,7 @@ struct DiagnosticInfo {
             output += "\nRecent Sync Events (newest first, max 50):\n"
             for event in syncMonitor.events {
                 let status = event.succeeded ? "✅" : "❌"
-                output += "• \(event.date.formatted()) \(status) \(event.type.rawValue)"
+                output += "• \(ChinaDisplayTime.record(event.date)) \(status) \(event.type.rawValue)"
                 if let error = event.error {
                     output += " — \(error)"
                 }
@@ -366,7 +364,7 @@ struct DiagnosticInfo {
             }
         }
         if let check = syncMonitor.lastConnectivityCheck {
-            output += "\nLast Connectivity Check (\(check.date.formatted())):\n"
+            output += "\nLast Connectivity Check (\(ChinaDisplayTime.record(check.date))):\n"
             output += "• Account: \(check.accountStatus)\n"
             output += "• Container Reachable: \(check.containerHostReachable ? "✅" : "❌")\n"
             if let userRecordName = check.userRecordName {
@@ -397,12 +395,11 @@ struct DiagnosticInfo {
                 output += "  Hidden: \(vehicle.isHidden ? "Yes" : "No")\n"
                 output += "  Sort Order: \(vehicle.sortOrder)\n"
                 if let lastUpdated = vehicle.lastUpdated {
-                    output += "  Last Updated: \(lastUpdated.formatted())\n"
+                    output += "  Last Updated: \(ChinaDisplayTime.record(lastUpdated))\n"
                 } else {
                     output += "  Last Updated: Never\n"
                 }
                 output += "  Status Data:\n"
-                output += "    EV: \(vehicle.hasEvStatus ? "✅" : "❌")\n"
                 output += "    Gas: \(vehicle.hasGasRange ? "✅" : "❌")\n"
                 output += "    Lock: \(vehicle.hasLockStatus ? "✅" : "❌")\n"
                 output += "    Climate: \(vehicle.hasClimateStatus ? "✅" : "❌")\n"
@@ -497,7 +494,7 @@ struct DiagnosticInfoView: View {
     @ViewBuilder
     private func summarySection(_ info: DiagnosticInfo) -> some View {
         Section {
-            diagnosticRow("Generated", info.timestamp.formatted())
+            diagnosticRow("Generated", ChinaDisplayTime.record(info.timestamp))
             diagnosticRow("Device", info.deviceType)
             diagnosticRow("Accounts", "\(info.accountCount)")
             diagnosticRow("Visible Vehicles", "\(info.vehicleCount)")
@@ -582,7 +579,7 @@ struct DiagnosticInfoView: View {
             .disabled(isRunningCheck)
 
             if let result = syncMonitor.lastConnectivityCheck {
-                diagnosticRow("Checked", result.date.formatted(date: .omitted, time: .standard))
+                diagnosticRow("Checked", ChinaDisplayTime.record(result.date, seconds: true))
                 diagnosticRow("Account", result.accountStatus)
                 diagnosticRow("Container Reachable", result.containerHostReachable ? "✅ Yes" : "❌ No")
                 if let userRecordName = result.userRecordName {
@@ -613,7 +610,7 @@ struct DiagnosticInfoView: View {
                     .font(.caption)
                     .fontWeight(.semibold)
                 Spacer()
-                Text(event.date, style: .time)
+                Text(ChinaDisplayTime.compact(event.date, seconds: true))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -634,7 +631,7 @@ struct DiagnosticInfoView: View {
                     Text(label)
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text("\(event.succeeded ? "✅" : "❌") \(event.date, style: .relative) ago")
+                    Text("\(event.succeeded ? "✅" : "❌") \(ChinaDisplayTime.compact(event.date, seconds: true))")
                         .font(.caption)
                 }
                 if let error = event.error {
@@ -709,12 +706,11 @@ struct DiagnosticInfoView: View {
             diagnosticRow("Sort Order", "\(vehicle.sortOrder)")
 
             if let lastUpdated = vehicle.lastUpdated {
-                diagnosticRow("Last Updated", lastUpdated.formatted())
+                diagnosticRow("Last Updated", ChinaDisplayTime.record(lastUpdated))
             } else {
                 diagnosticRow("Last Updated", "Never")
             }
 
-            diagnosticRow("EV Status", vehicle.hasEvStatus ? "✅ Available" : "❌ Not Available")
             diagnosticRow("Gas Range", vehicle.hasGasRange ? "✅ Available" : "❌ Not Available")
             diagnosticRow("Lock Status", vehicle.hasLockStatus ? "✅ Available" : "❌ Not Available")
             diagnosticRow("Climate Status", vehicle.hasClimateStatus ? "✅ Available" : "❌ Not Available")

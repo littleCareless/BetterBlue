@@ -12,6 +12,19 @@ import SwiftUI
 struct AccountInfoView: View {
     let account: BBAccount
     var transition: Namespace.ID?
+
+    var body: some View {
+        if account.usesChinaControlPIN {
+            AccountSecurityView(account: account)
+        } else {
+            LoginCredentialsView(account: account, transition: transition)
+        }
+    }
+}
+
+struct LoginCredentialsView: View {
+    let account: BBAccount
+    var transition: Namespace.ID?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var newPassword: String = ""
@@ -57,28 +70,13 @@ struct AccountInfoView: View {
     }
 
     var body: some View {
-        Form {
+        DSForm {
             Section {
-                HStack {
-                    Text("用户名")
-                    Spacer()
-                    Text(account.username)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("品牌")
-                    Spacer()
-                    Text(account.brandEnum.displayName)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("地区")
-                    Spacer()
-                    Text(account.regionEnum.rawValue)
-                        .foregroundColor(.secondary)
-                }
+                DSInfoRow("用户名", value: account.username)
+                DSInfoRow("品牌", value: account.regionEnum == .china
+                          ? (ChinaBrandProfile.allCases.first { $0.brand == account.brandEnum }?.displayName ?? account.brandEnum.displayName)
+                          : account.brandEnum.displayName, symbol: "car.side")
+                DSInfoRow("地区", value: account.regionEnum.rawValue)
             } header: {
                 Text("账号信息")
             }
@@ -90,7 +88,7 @@ struct AccountInfoView: View {
                 // other region/brand `useToken` stays false so the
                 // password row is always the one shown.
                 if useToken {
-                    Button("更换刷新令牌") {
+                    Button("更换刷新令牌", systemImage: "arrow.triangle.2.circlepath") {
                         newToken = ""
                         showingRefreshTDialog = true
                     }
@@ -99,7 +97,7 @@ struct AccountInfoView: View {
                         in: transition ?? fallbackTransition,
                     )
                 } else {
-                    Button("修改密码") {
+                    Button("更新本机登录密码", systemImage: "key") {
                         newPassword = ""
                         showingPasswordDialog = true
                     }
@@ -113,7 +111,7 @@ struct AccountInfoView: View {
                 // BetterBlueKit so this stays in sync with the
                 // PIN field on AddAccountView.
                 if requiresPin(brand: account.brandEnum, region: account.regionEnum) {
-                    Button("修改 PIN") {
+                    Button("修改 PIN", systemImage: "lock") {
                         newPin = ""
                         showingPinDialog = true
                     }
@@ -159,7 +157,7 @@ struct AccountInfoView: View {
                     Task { await resetSession() }
                 } label: {
                     HStack {
-                        Text("重置会话")
+                        Label("重置会话", systemImage: "arrow.clockwise")
                         if isResetting {
                             Spacer()
                             ProgressView()
@@ -170,30 +168,12 @@ struct AccountInfoView: View {
             } header: {
                 Text("会话")
             } footer: {
-                Text("Forces a fresh login — use if the app is stuck with a stale session.")
-            }
-
-            // 远程控制 PIN（官方 App 里设置的 6 位）
-            Section {
-                HStack {
-                    Text("控制 PIN")
-                    Spacer()
-                    SecureField("未设置", text: Binding(
-                        get: { account.pin },
-                        set: { account.pin = $0; try? modelContext.save() }
-                    ))
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.numberPad)
-                }
-            } header: {
-                Text("远程控制")
-            } footer: {
-                Text("填写官方 Kia App 里设置的 PIN，用于锁车/空调等远程控制。")
+                Text("登录会话失效时可重新登录，不会修改远程控制 PIN。")
             }
 
             if AppSettings.shared.debugModeEnabled {
                 Section {
-                    NavigationLink("查看网络日志", destination: HTTPLogView(accountId: account.id))
+                    DSNavigationLink("查看网络日志", systemImage: "doc.text") { HTTPLogView(accountId: account.id) }
                 } header: {
                     Text("调试")
                 }
@@ -205,16 +185,7 @@ struct AccountInfoView: View {
                 Section {
                     ForEach(hiddenVehicles, id: \.id) { bbVehicle in
                         HStack {
-                            VStack(alignment: .leading) {
-                                Text(bbVehicle.displayName)
-                                    .font(.headline)
-                                Text("VIN：\(bbVehicle.vin)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-
-                            Spacer()
-
+                            DSInfoRow(bbVehicle.displayName, value: bbVehicle.vin, symbol: "car.side")
                             Button {
                                 bbVehicle.isHidden = false
                                 do {
@@ -227,7 +198,7 @@ struct AccountInfoView: View {
                                     .expandedTapTarget()
                             }
                             .buttonStyle(.borderless)
-                            .foregroundColor(.blue)
+                            .foregroundStyle(DSColor.accent)
                         }
                     }
                 } header: {
@@ -251,7 +222,7 @@ struct AccountInfoView: View {
                 }
             }
         }
-        .navigationTitle("账号信息")
+        .navigationTitle("登录凭据与会话")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(isLoading)
         .overlay {
@@ -260,8 +231,8 @@ struct AccountInfoView: View {
                     .scaleEffect(1.5)
             }
         }
-        .alert("修改密码", isPresented: $showingPasswordDialog) {
-            SecureField("New Password", text: $newPassword)
+        .alert("更新本机登录密码", isPresented: $showingPasswordDialog) {
+            SecureField("请输入账号登录密码", text: $newPassword)
             Button("取消", role: .cancel) {}
             Button("保存") {
                 Task {
@@ -332,12 +303,12 @@ struct AccountInfoView: View {
         defer { isResetting = false }
         do {
             try await account.resetSession(modelContext: modelContext)
-            for vehicle in account.safeVehicles {
+            for vehicle in account.safeVehicles where !vehicle.isChinaKia {
                 try? await account.fetchAndUpdateVehicleStatus(
                     for: vehicle, modelContext: modelContext, cached: false
                 )
             }
-            successMessage = "Reconnected."
+            successMessage = "会话已恢复。"
         } catch let error as APIError where error.errorType == .requiresMFA {
             successMessage = "Re-authentication required — open the vehicle to verify."
         } catch {
@@ -376,7 +347,7 @@ struct AccountInfoView: View {
                 newPassword = ""
                 isLoading = false
                 saveError = nil
-                successMessage = "Password updated successfully"
+                successMessage = "本机登录密码已更新"
                 showingPasswordDialog = false
 
                 // Auto-dismiss success message after 3 seconds

@@ -13,24 +13,24 @@ import WidgetKit
 struct VehicleWidgetEntryView: View {
     let entry: VehicleWidgetEntry
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
+        let dark = entry.appearance == "dark" || (entry.appearance != "light" && scheme == .dark)
+        let ink: Color = renderingMode == .fullColor ? (dark ? .white : .black) : .primary
         if let vehicle = entry.vehicle {
-            // The background (and its matching text color) are resolved
-            // here. "Default" uses dynamic colors so it swaps with the
-            // system appearance at the render layer — no colorScheme env.
-            let style = WidgetBackground.style(
-                forName: entry.configuration.effectiveBackgroundName(for: vehicle)
-            )
+            let name = entry.configuration.effectiveBackgroundName(for: vehicle)
             VehicleControlsWidget(
                 vehicle: vehicle,
                 buttons: entry.configuration.slotButtons,
-                textColor: style.textColor,
-                showEVPercent: entry.configuration.showEVPercentage,
+                followHome: entry.configuration.followHome,
+                textColor: ink,
                 showGasPercent: entry.configuration.showGasPercentage
             )
             .containerBackground(for: .widget) {
                 LinearGradient(
-                    gradient: Gradient(colors: style.gradient),
+                    gradient: Gradient(colors: WidgetBackground.gradient(name, dark: dark)),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -39,15 +39,15 @@ struct VehicleWidgetEntryView: View {
             VStack {
                 Image(systemName: "car.fill")
                     .font(.largeTitle)
-                    .foregroundColor(.secondary)
-                Text("No Vehicle")
+                    .foregroundColor(ink.opacity(0.72))
+                Text("暂无车辆")
                     .font(.headline)
-                Text("Add an account in the app")
+                Text("请打开应用并确认车辆")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(ink.opacity(0.72))
             }
             .containerBackground(for: .widget) {
-                Color(.systemBackground)
+                dark ? Color.black : Color.white
             }
         }
     }
@@ -56,242 +56,28 @@ struct VehicleWidgetEntryView: View {
 struct VehicleControlsWidget: View {
     let vehicle: VehicleEntity
     let buttons: [ConfiguredWidgetButton]
+    let followHome: Bool
     let textColor: Color
-    let showEVPercent: Bool
     let showGasPercent: Bool
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        Link(destination: URL(string: "betterblue://vehicle/\(vehicle.vin)")!) {
-            UnifiedVehicleWidget(
-                vehicle: vehicle,
-                buttons: buttons,
-                textColor: textColor,
-                showEVPercent: showEVPercent,
-                showGasPercent: showGasPercent,
-                isSmall: family == .systemSmall
-            )
-        }
+        GarageWidget(vehicle: vehicle, ink: textColor, customButtons: followHome ? nil : buttons,
+                     family: family, showGasPercent: showGasPercent)
     }
 }
 
-struct WidgetButtonStyle: ButtonStyle {
-    let backgroundColor: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundColor(.white)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(backgroundColor.opacity(0.6))
-            .cornerRadius(12)
-            .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-// Unified widget components
-struct UnifiedVehicleWidget: View {
-    let vehicle: VehicleEntity
-    let buttons: [ConfiguredWidgetButton]
-    let textColor: Color
-    let showEVPercent: Bool
-    let showGasPercent: Bool
-    let isSmall: Bool
-
-    var body: some View {
-        VStack(spacing: isSmall ? 6 : 8) {
-            // Vehicle header
-            VehicleHeaderView(
-                vehicle: vehicle, textColor: textColor,
-                showEVPercent: showEVPercent, showGasPercent: showGasPercent, isSmall: isSmall
-            )
-
-            // Action buttons
-            VehicleButtonsView(vehicle: vehicle, buttons: buttons, isSmall: isSmall)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 16)
-        .padding(.vertical, isSmall ? 6 : 16)
-    }
-}
-
-/// Resolves a background catalog name to its gradient + matching text
-/// color. "default" is adaptive: built from dynamic `UIColor`s so it
-/// swaps with the system appearance at the render layer — instantly,
-/// like stock widgets, rather than waiting on a timeline reload. Light
-/// mode uses `systemBackground` (matching the stock light widget
-/// surface); dark mode uses the dark-glass gradient. Text is
-/// `Color.label` so it flips black/white with the surface.
+// WidgetKit supplies the appearance for each rendering, even with a suspended host.
 enum WidgetBackground {
-    static func style(forName name: String) -> (gradient: [Color], textColor: Color) {
-        if name == "default" {
-            return (adaptiveDefaultGradient, Color(uiColor: .label))
-        }
-        let gradient = BBVehicle.availableBackgrounds.first { $0.name == name }?.gradient
-            ?? BBVehicle.availableBackgrounds[0].gradient
-        return (gradient, isLight(gradient.first) ? .black : .white)
-    }
-
-    private static let adaptiveDefaultGradient: [Color] = [
-        dynamicSurface(darkRed: 0.11, darkGreen: 0.11, darkBlue: 0.12),
-        dynamicSurface(darkRed: 0.17, darkGreen: 0.17, darkBlue: 0.18)
-    ]
-
-    private static func dynamicSurface(darkRed: CGFloat, darkGreen: CGFloat, darkBlue: CGFloat) -> Color {
-        Color(uiColor: UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor(red: darkRed, green: darkGreen, blue: darkBlue, alpha: 1)
-                : .systemBackground
-        })
-    }
-
-    private static func isLight(_ color: Color?) -> Bool {
-        guard let color else { return false }
-        let uiColor = UIColor(color)
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        return (red * 0.299 + green * 0.587 + blue * 0.114) > 0.5
-    }
-}
-
-struct VehicleHeaderView: View {
-    let vehicle: VehicleEntity
-    /// Resolved by `WidgetBackground` to match the background — a fixed
-    /// black/white for solid backgrounds, or dynamic `Color.label` for
-    /// the adaptive Default.
-    let textColor: Color
-    let showEVPercent: Bool
-    let showGasPercent: Bool
-    let isSmall: Bool
-
-    private var statusData: StatusSectionData {
-        StatusSectionData(vehicle, showEVPercent: showEVPercent, showGasPercent: showGasPercent)
-    }
-
-    var body: some View {
-        Group {
-            if isSmall {
-                smallHeader
-            } else {
-                mediumHeader
-            }
-        }
-        .padding(.horizontal, isSmall ? 0 : 8)
-        .padding(.vertical, isSmall ? 0 : 6)
-        .padding(.bottom, isSmall ? 2 : 0)
-    }
-
-    /// 2×2: name on top, then a single status line that leads with the
-    /// time and continues with the ranges + lock/climate glyphs, with
-    /// the percentage bars beneath — all centered, full width.
-    private var smallHeader: some View {
-        VStack(alignment: .center, spacing: 3) {
-            Text(vehicle.displayName)
-                .font(.caption)
-                .fontWeight(.bold)
-                .foregroundColor(textColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-
-            VehicleStatusColumn(
-                data: statusData, textColor: textColor, isSmall: true, leadingTime: absoluteUpdated
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    /// 4×2: name + time on the left; all status on the right, vertically
-    /// centered against the title block.
-    private var mediumHeader: some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(vehicle.displayName)
-                    .font(.headline)
-                    .fontWeight(.bold)
-                    .foregroundColor(textColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                subtitleLine
-                    .font(.caption2)
-                    .foregroundColor(textColor.opacity(0.7))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-
-            Spacer(minLength: 4)
-
-            VehicleStatusColumn(data: statusData, textColor: textColor, isSmall: false)
-                .frame(maxWidth: 196, alignment: .trailing)
-        }
-    }
-
-    /// The line under the title. Normally the absolute last-updated
-    /// time (the lock/climate glyphs now live in the status column on
-    /// the right). When the user has just tapped a widget button, it's
-    /// replaced by "<command> requested at <time>" until a real status
-    /// refresh lands. Absolute (not relative) time because a widget's
-    /// text is frozen between timeline reloads — a relative "5m ago"
-    /// would silently go stale.
-    @ViewBuilder
-    private var subtitleLine: some View {
-        if let pending = pendingCommand {
-            Text("\(pending.command) requested at \(absoluteTime(pending.date))")
-        } else {
-            Text(absoluteUpdated)
-        }
-    }
-
-    /// The most recent widget-button command for this vehicle, but only
-    /// while it's still "pending" — newer than the last status refresh
-    /// and recent enough to be relevant (a real refresh that postdates
-    /// it means the status now reflects reality, so we stop showing it).
-    private var pendingCommand: (command: String, date: Date)? {
-        guard let latest = WidgetCommandStatus.latest(vin: vehicle.vin) else { return nil }
-        let lastUpdated = vehicle.lastUpdated ?? .distantPast
-        guard latest.date > lastUpdated,
-              Date().timeIntervalSince(latest.date) < 30 * 60 else { return nil }
-        return latest
-    }
-
-    private var absoluteUpdated: String {
-        let date = vehicle.timestamp
-        if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private func absoluteTime(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
-    }
-}
-
-extension StatusSectionData {
-    /// Projects a widget `VehicleEntity` into the plain inputs the
-    /// shared status section renders.
-    init(_ vehicle: VehicleEntity, showEVPercent: Bool = true, showGasPercent: Bool = true) {
-        self.init(
-            hasElectricCapability: vehicle.fuelType.hasElectricCapability,
-            evRange: vehicle.evRange,
-            evBatteryPercentage: vehicle.evBatteryPercentage,
-            gasRange: vehicle.gasRange,
-            gasFuelPercentage: vehicle.gasFuelPercentage,
-            rangeText: vehicle.rangeText,
-            batteryPercentage: vehicle.batteryPercentage,
-            isCharging: vehicle.isCharging ?? false,
-            chargeSpeedKilowatts: vehicle.chargeSpeedKilowatts,
-            chargeTimeRemainingMinutes: vehicle.chargeTimeRemainingMinutes,
-            targetStateOfCharge: vehicle.targetStateOfCharge,
-            isLocked: vehicle.isLocked,
-            isClimateOn: vehicle.isClimateOn,
-            chargingColor: vehicle.chargingColor,
-            gasColor: vehicle.gasColor,
-            showEVPercent: showEVPercent,
-            showGasPercent: showGasPercent
-        )
+    static func gradient(_ name: String, dark: Bool) -> [Color] {
+        let base: [Color] = dark
+            ? [Color(red: 0.075, green: 0.085, blue: 0.115), Color(red: 0.14, green: 0.16, blue: 0.205)]
+            : [.white, .white]
+        guard name != "default",
+              let colors = BBVehicle.availableBackgrounds.first(where: { $0.name == name })?.gradient,
+              !colors.isEmpty else { return base }
+        // Keep the chosen hue but bound luminance for the matching foreground.
+        return colors.map { $0.mix(with: dark ? .black : .white, by: 0.68) }
     }
 }
 
@@ -315,17 +101,10 @@ extension WidgetActionEntity {
             let intent = StopClimateControlIntent()
             intent.vehicle = vehicle
             return intent
-        case .startCharge:
-            let intent = StartChargeControlIntent()
-            intent.vehicle = vehicle
-            return intent
-        case .stopCharge:
-            let intent = StopChargeControlIntent()
-            intent.vehicle = vehicle
-            return intent
         case .startClimate:
             let intent = StartClimateControlIntent()
             if let presetId, let presetVin {
+                guard presetVin == vehicle.vin else { return nil }
                 intent.preset = ClimatePresetEntity(
                     id: presetId,
                     vehicleVin: presetVin,
@@ -355,93 +134,19 @@ extension WidgetActionEntity {
     }
 }
 
-struct VehicleButtonsView: View {
-    let vehicle: VehicleEntity
-    let buttons: [ConfiguredWidgetButton]
-    let isSmall: Bool
-
-    var body: some View {
-        if isSmall {
-            // Small widget: 2-column grid, icons only
-            LazyVGrid(columns: Array(repeating: GridItem(spacing: 4), count: 2), spacing: 4) {
-                ForEach(Array(buttons.enumerated()), id: \.offset) { _, button in
-                    actionButton(button)
-                }
-            }
-            .labelStyle(.iconOnly)
-            .font(.headline)
-            .fontWeight(.medium)
-        } else {
-            // Medium widget: rows of two with full labels
-            VStack(spacing: 8) {
-                ForEach(Array(buttons.chunked(into: 2).enumerated()), id: \.offset) { _, row in
-                    HStack(spacing: 6) {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, button in
-                            actionButton(button)
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .font(.caption)
-            .fontWeight(.medium)
-        }
-    }
-
-    @ViewBuilder
-    private func actionButton(_ button: ConfiguredWidgetButton) -> some View {
-        if let intent = button.action.makeIntent(for: vehicle) {
-            Button(intent: intent) {
-                Label(button.action.kind.defaultTitle, systemImage: button.action.displayIcon(for: vehicle))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .buttonStyle(WidgetButtonStyle(backgroundColor: button.color(for: vehicle)))
-        }
-    }
+private func garagePreview() -> VehicleWidgetEntry {
+    var vehicle = VehicleEntity(id: .init(), displayName: "凯酷", vin: "preview", fuelType: .gas,
+                                rangeText: "328 公里", gasFuelPercentage: 58, timestamp: .now, backgroundColorName: "default")
+    vehicle.gasRange = "328 公里"
+    vehicle.isLocked = true
+    vehicle.lastUpdated = .now
+    vehicle.isClimateOn = false
+    return VehicleWidgetEntry(date: .now, vehicle: vehicle, configuration: VehicleWidgetIntent())
 }
 
-private extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map {
-            Array(self[$0 ..< Swift.min($0 + size, count)])
-        }
-    }
-}
-
-#Preview(as: .systemMedium) {
-    BetterBlueWidget()
-} timeline: {
-    let placeholderVehicle = VehicleEntity(
-        id: .init(),
-        displayName: "Ioniq 5",
-        vin: "test",
-        fuelType: .electric,
-        rangeText: "250 mi",
-        batteryPercentage: 85.0,
-        timestamp: Date(),
-        backgroundColorName: "white",
-    )
-
-    VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
-}
-
-#Preview(as: .systemSmall) {
-    BetterBlueWidget()
-} timeline: {
-    let placeholderVehicle = VehicleEntity(
-        id: .init(),
-        displayName: "Genesis GV60",
-        vin: "test",
-        fuelType: .electric,
-        rangeText: "250 mi",
-        batteryPercentage: 85.0,
-        timestamp: Date(),
-        backgroundColorName: "white",
-    )
-
-    VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
-}
+#Preview(as: .systemSmall) { BetterBlueWidget() } timeline: { garagePreview() }
+#Preview(as: .systemMedium) { BetterBlueWidget() } timeline: { garagePreview() }
+#Preview(as: .systemLarge) { BetterBlueWidget() } timeline: { garagePreview() }
 
 struct LockScreenVehicleWidgetView: View {
     let entry: VehicleWidgetEntry
@@ -489,7 +194,7 @@ struct VehicleRingGauge: View {
     let vehicle: VehicleEntity
     let center: Center
 
-    private var percentage: Double { vehicle.batteryPercentage ?? 0 }
+    private var percentage: Double { vehicle.gasFuelPercentage ?? 0 }
 
     /// "203 mi" → ("203", "mi") so the unit can render small under the
     /// number inside the ring; non-splittable text passes through whole.
@@ -501,11 +206,11 @@ struct VehicleRingGauge: View {
 
     var body: some View {
         Gauge(value: percentage, in: 0 ... 100) {
-            Image(systemName: vehicle.fuelType.hasElectricCapability ? "bolt.fill" : "fuelpump.fill")
+            Image(systemName: "fuelpump.fill")
         } currentValueLabel: {
             switch center {
             case .percentage:
-                Text("\(Int(percentage.rounded()))%")
+                Text(vehicle.gasFuelPercentage == nil ? "—" : "\(Int(percentage.rounded()))%")
                     .minimumScaleFactor(0.6)
             case .range:
                 let (value, unit) = rangeParts
@@ -569,9 +274,9 @@ struct LockScreenWideRangeWidget: View {
         id: .init(),
         displayName: "Model Y",
         vin: "test",
-        fuelType: .electric,
+        fuelType: .gas,
         rangeText: "280 mi",
-        batteryPercentage: 75.0,
+        gasFuelPercentage: 75.0,
         timestamp: Date(),
         backgroundColorName: "white"
     )
@@ -586,9 +291,9 @@ struct LockScreenWideRangeWidget: View {
         id: .init(),
         displayName: "Ioniq 5",
         vin: "test",
-        fuelType: .electric,
+        fuelType: .gas,
         rangeText: "250 mi",
-        batteryPercentage: 85.0,
+        gasFuelPercentage: 85.0,
         timestamp: Date(),
         backgroundColorName: "white"
     )
@@ -603,12 +308,143 @@ struct LockScreenWideRangeWidget: View {
         id: .init(),
         displayName: "Model Y",
         vin: "test",
-        fuelType: .electric,
+        fuelType: .gas,
         rangeText: "280 mi",
-        batteryPercentage: 75.0,
+        gasFuelPercentage: 75.0,
         timestamp: Date(),
         backgroundColorName: "white"
     )
 
     VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
+}
+
+private struct GarageWidget: View {
+    let vehicle: VehicleEntity
+    let ink: Color
+    let customButtons: [ConfiguredWidgetButton]?
+    let family: WidgetFamily
+    let showGasPercent: Bool
+    private var compact: Bool { family == .systemSmall }
+    private var large: Bool { family == .systemLarge }
+
+    private var artwork: some View {
+        (UIImage(named: "WidgetK5").map { Image(uiImage: $0) } ?? Image(systemName: "car.side.fill")).resizable().scaledToFit()
+            .shadow(color: .black.opacity(0.22), radius: 3, y: 4)
+            .accessibilityHidden(true)
+    }
+
+    private var fuel: Double? {
+        guard let value = vehicle.gasFuelPercentage, value.isFinite, (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private func controlIcon(_ icon: String, title: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon)
+            if large { Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    private var readings: some View {
+        VStack(alignment: large ? .trailing : .leading, spacing: 3) {
+            Text(status).font(.system(size: compact ? 12 : 14, weight: .medium))
+            Text(update).font(.system(size: compact ? 10 : 12)).foregroundStyle(ink.opacity(0.62))
+        }.frame(maxWidth: family == .systemMedium ? 135 : nil, alignment: .leading)
+    }
+
+    private var status: String {
+        let lock = vehicle.isLocked.map { $0 ? "已落锁" : "未落锁" }
+        let range = vehicle.gasRange.flatMap { $0.contains("暂无") ? nil : $0 }
+        let values = [lock, range].compactMap { $0 }
+        return values.isEmpty ? "暂无车况" : values.joined(separator: " · ")
+    }
+
+    private var update: String {
+        guard let date = vehicle.lastUpdated else { return "暂无更新时间" }
+        return ChinaDisplayTime.compact(date) + " 更新"
+    }
+
+    private var url: URL {
+        URL(string: "betterblue://vehicle")!.appendingPathComponent(vehicle.vin)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let footer = compact ? 44.0 : large ? 64.0 : max(44, geo.size.height * 0.315)
+            let bar = compact ? geo.size.width * 0.36 : 96.0
+            VStack(spacing: 0) {
+                if large {
+                    HStack {
+                        Text(vehicle.displayName).font(.headline).lineLimit(1)
+                        Spacer()
+                        if let climate = vehicle.isClimateOn {
+                            Label(climate ? "空调已开启" : "空调已关闭", systemImage: "fan")
+                                .font(.caption).foregroundStyle(ink.opacity(0.7))
+                        }
+                    }.padding(.horizontal, 18).padding(.top, 16)
+                    artwork.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 28)
+                }
+                VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                                if showGasPercent {
+                                    Text(fuel.map { String(Int($0.rounded())) } ?? "—")
+                                    Text("%").font(.system(size: compact ? 12 : 15, weight: .semibold, design: .rounded))
+                                } else {
+                                    Image(systemName: "fuelpump.fill").font(.headline)
+                                }
+                            }
+                            .font(.system(size: compact ? 24 : 34, weight: .semibold, design: .rounded))
+                            Capsule().fill(ink.opacity(0.16))
+                                .overlay(alignment: .leading) {
+                                    if let fuel, fuel > 0 {
+                                        Capsule().fill(fuel <= 15 ? Color.orange : Color.green)
+                                            .frame(width: bar * fuel / 100)
+                                    }
+                                }.frame(width: bar, height: 3)
+                        }
+                        if compact { artwork.frame(height: geo.size.height * 0.29) }
+                        if large { Spacer(); readings }
+                    }
+                    if !large { readings }
+                }
+                .lineLimit(1).minimumScaleFactor(0.72)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, compact ? 12 : 16).padding(.trailing, large ? 16 : 8)
+                .padding(.vertical, large ? 14 : 0)
+                .frame(maxHeight: large ? nil : .infinity)
+                .overlay(alignment: .trailing) {
+                    if family == .systemMedium {
+                        artwork.frame(width: geo.size.width * 0.48).padding(.trailing, 9)
+                    }
+                }
+                Rectangle().fill(ink.opacity(0.13)).frame(height: 0.5)
+                HStack(spacing: 0) {
+                    if let customButtons {
+                        ForEach(Array(customButtons.enumerated()), id: \.offset) { _, button in
+                            if let intent = button.action.makeIntent(for: vehicle) {
+                                Button(intent: intent) {
+                                    controlIcon(button.action.displayIcon(for: vehicle), title: button.action.title)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(button.color(for: vehicle))
+                                .accessibilityLabel(button.action.title)
+                            }
+                        }
+                    } else {
+                        ForEach(Array(vehicle.homeControls.enumerated()), id: \.offset) { index, control in
+                            if index > 0 { Rectangle().fill(ink.opacity(0.13)).frame(width: 0.5) }
+                            Link(destination: url.appending(queryItems: [URLQueryItem(name: "control", value: control.id)])) {
+                                controlIcon(control.icon, title: control.title)
+                            }.accessibilityLabel(control.title)
+                        }
+                    }
+                }.font(.system(size: compact ? 17 : 21)).frame(height: footer)
+            }.foregroundStyle(ink)
+        }
+        .widgetURL(url)
+    }
 }

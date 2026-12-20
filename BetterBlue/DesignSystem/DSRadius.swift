@@ -13,7 +13,7 @@ enum DSRadius {
     /// A full-bleed sheet or the hero card at the top of one.
     static let sheet: CGFloat = 38
     /// The standard card.
-    static let card: CGFloat = 24
+    static let card: CGFloat = 20
     /// A tile or well nested inside a card (card − 8pt of padding).
     static let inset: CGFloat = 16
     /// A small chip, swatch or inline field.

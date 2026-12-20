@@ -81,6 +81,7 @@ struct SurroundViewMonitorView: View {
                 .task {
                     // Only load once — re-entering from a background
                     // shouldn't wipe a capture the user is waiting on.
+                    if bbVehicle.isChinaKia { isLoading = false; return }
                     if captures.isEmpty, isLoading {
                         await loadCaptures()
                     }
@@ -131,7 +132,7 @@ struct SurroundViewMonitorView: View {
             Button("重试") {
                 Task { await loadCaptures() }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
         }
         .padding()
     }
@@ -221,7 +222,7 @@ struct SurroundViewMonitorView: View {
         .padding(.top, 12)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity)
-        .background(.regularMaterial)
+        .glassEffect(.regular, in: .rect)
     }
 
     // MARK: - Image
@@ -250,7 +251,7 @@ struct SurroundViewMonitorView: View {
                     Button("加载照片") {
                         select(captureID: capture.id)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -365,7 +366,7 @@ struct SurroundViewMonitorView: View {
                     captureTask = nil
                     self.capturePhase = nil
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
             }
             .frame(maxWidth: .infinity)
         } else if !canRequestCapture {
@@ -375,7 +376,7 @@ struct SurroundViewMonitorView: View {
                 Label("Check for New Photos", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .disabled(isLoading)
         } else {
             VStack(spacing: 8) {
@@ -385,7 +386,7 @@ struct SurroundViewMonitorView: View {
                     Label("New Capture", systemImage: "camera.viewfinder")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .disabled(isLoading || isVehicleOn)
 
                 if isVehicleOn {
@@ -635,6 +636,11 @@ struct SurroundViewMonitorView: View {
             return
         }
 
+        if bbVehicle.isChinaKia {
+            capturePhase = nil
+            captureTask = nil
+            return
+        }
         capturePhase = .waiting(startedAt: Date())
         let deadline = Date().addingTimeInterval(Self.captureTimeout)
 

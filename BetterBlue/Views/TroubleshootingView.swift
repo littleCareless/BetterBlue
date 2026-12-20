@@ -43,7 +43,7 @@ struct TroubleshootingView: View {
     }
 
     var body: some View {
-        List {
+        DSList {
             ForEach(sections) { section in
                 TroubleshootingDisclosureSection(section: section)
             }
@@ -94,7 +94,7 @@ private struct TroubleshootingDisclosureSection: View {
             if isExpanded {
                 TroubleshootingMarkdownBody(raw: section.body)
                     .font(.callout)
-                    .tint(.blue)
+                    .tint(DSColor.accent)
                     .padding(.vertical, 4)
             }
         }

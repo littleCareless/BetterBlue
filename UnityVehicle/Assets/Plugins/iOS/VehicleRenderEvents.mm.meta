@@ -1,0 +1,24 @@
+fileFormatVersion: 2
+guid: 389c8825262950468118e1cb3025156f
+PluginImporter:
+  externalObjects: {}
+  serializedVersion: 3
+  isPreloaded: 0
+  isExplicitlyReferenced: 0
+  validateReferences: 1
+  platformData:
+    Any:
+      enabled: 0
+      settings: {}
+    Editor:
+      enabled: 0
+      settings: {}
+    iOS:
+      enabled: 1
+      settings:
+        AddToEmbeddedBinaries: false
+        CPU: AnyCPU
+        XcodeProjectType: All
+  userData:
+  assetBundleName:
+  assetBundleVariant:

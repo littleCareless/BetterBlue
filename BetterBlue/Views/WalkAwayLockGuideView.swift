@@ -23,7 +23,7 @@ private let walkAwayShortcutURL: URL? = nil // TODO: paste iCloud share link
 
 struct WalkAwayLockGuideView: View {
     var body: some View {
-        List {
+        DSList {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("离车自动上锁", systemImage: "car.side.lock")
@@ -66,17 +66,17 @@ struct WalkAwayLockGuideView: View {
                     numberedStep(2, "Add a **Wait** action set to **120 seconds** — time to close the doors and walk away.")
                     numberedStep(
                         3,
-                        "Add BetterBlue's **Refresh Vehicle Status** action and set its Vehicle to your car. "
+                        "Add 驰弦’s **Refresh Vehicle Status** action and set its Vehicle to your car. "
                             + "This wakes the car for an up-to-date reading."
                     )
                     numberedStep(
                         4,
-                        "Add BetterBlue's **Is Vehicle Locked** action. For its Vehicle, tap the field and "
+                        "Add 驰弦’s **Is Vehicle Locked** action. For its Vehicle, tap the field and "
                             + "choose the **Updated Vehicle** variable from the refresh step."
                     )
                     numberedStep(
                         5,
-                        "Add an **If** action on the result: when it **is false**, add BetterBlue's "
+                        "Add an **If** action on the result: when it **is false**, add 驰弦’s "
                             + "**Lock Vehicle** action (Vehicle → **Updated Vehicle** again). You'll get a "
                             + "notification whenever it sends the lock."
                     )

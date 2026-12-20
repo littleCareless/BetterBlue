@@ -11,7 +11,46 @@ import SwiftData
 import SwiftUI
 import WidgetKit
 
+struct ConsoleProgressKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+@MainActor
+@Observable
+final class VehicleMirrorPreferences {
+    static let shared = VehicleMirrorPreferences()
+    private var disabled = Set<String>()
+
+    func observe(_ settings: KiaCPWSettings, vehicleID: String) {
+        guard !vehicleID.isEmpty, settings.syncState == .synced,
+              let row = settings.rows.first(where: { $0.key == KiaCPWSettings.mirrorUnlock }),
+              !row.pending, row.matchesDefinition else { return }
+        if row.rawValue == "0" { disabled.insert(vehicleID) }
+        if row.rawValue == "1" { disabled.remove(vehicleID) }
+    }
+
+    func state(for vehicle: BBVehicle?) -> VehicleRenderBridge.MirrorState {
+        guard let vehicle else { return .init() }
+        let key = ObjectIdentifier(vehicle)
+        guard !disabled.contains(vehicle.regId) else { return .init(owner: key, pose: .open) }
+        switch vehicle.lockStatus {
+        case .locked: return .init(owner: key, pose: .folded)
+        case .unlocked: return .init(owner: key, pose: .open)
+        case .unknown, nil: return .init(owner: key)
+        }
+    }
+}
+
 struct MainView: View {
+    @State private var consoleProgress: CGFloat = 0
+    @State private var collapsedBottomInset: CGFloat = 0
+    private enum MainTab: Hashable {
+        case status, vehicle, profile
+    }
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Query private var accounts: [BBAccount]
@@ -20,15 +59,20 @@ struct MainView: View {
         sort: \BBVehicle.sortOrder,
     ) private var displayedVehicles: [BBVehicle]
 
-    @State private var showingSettings = false
-    /// Hoisted from `EmptyAccountsView` so the "Add Account" sheet
-    /// survives brief scenePhase flips (Password autofill, screenshot
-    /// capture, etc.) that unmount the empty-state view via the
-    /// 0xdead10cc guard below (issue #59).
+    private let vehicleRefresh = VehicleRefreshCoordinator.shared
+    private let weatherManager = WeatherManager.shared
+    @AppStorage("vehicleChinaClockLighting") private var chinaClockLighting = false
+    @AppStorage("profileAppearance") private var sceneAppearance = "system"
+
+    private var useChinaClock: Bool {
+        guard chinaClockLighting, sceneAppearance == "system", let vehicle = currentVehicle,
+              vehicle.account?.brandEnum == .kia, vehicle.account?.regionEnum == .china,
+              let location = vehicle.location else { return false }
+        return (18.0...54.0).contains(location.latitude) && (73.0...135.0).contains(location.longitude)
+    }
+    @State private var selectedTab: MainTab = .vehicle
+    /// Debug launch option for opening the add-account sheet.
     @State private var showingAddAccount = false
-    /// 调试：-AutoOpenAddAccount 启动即打开添加账号（用于验证 UI 流程）
-    /// Same hoisting reason as `showingAddAccount`.
-    @State private var showingTroubleshooting = false
     /// Tag printed on first init + on key events so we can tell if
     /// MainView itself is being reinstantiated (which would reset
     /// `@State`). Random per-instance, stable for the lifetime of
@@ -47,32 +91,32 @@ struct MainView: View {
     /// account info, HTTP logs, climate/charge settings, error
     /// details, etc.). All 8 are driven by `presentation.active` and
     /// rendered by a single `.sheet(item:)` on `mainContent`.
+    @AppStorage("pendingReservationNotification") private var pendingReservation = ""
     @State private var sheetPresentation = VehicleSheetPresentation()
     @State private var mapCameraPosition: MapCameraPosition?
     @State private var markerMenuPosition = CGPoint.zero
     @State private var isLoading = false
+    @State private var unboundAccounts = Set<UUID>()
+    @State private var showBindingHelp = false
+    @State private var bindingUnavailable = false
+    @Environment(\.openURL) private var openBindingURL
     @State var lastError: APIError?
 
     /// The part of the map the vehicle sheet covers, reported by
-    /// `VehicleSheetPager`: the selected vehicle's collapsed card
+    /// `VehicleHomeContainer`: the selected vehicle's collapsed card
     /// height while the marker rides above the card, the card's width
     /// where it goes beside the card instead (iPhone landscape), and
     /// nothing once the window is wide enough that the card sits
     /// beside open map. Fed to `SimpleMapView` as safe-area insets so
     /// the marker is centered in whatever map area is unobstructed.
     @State private var mapSheetInsets = MapSheetInsets()
-    /// True while an expanded vehicle sheet stands over the settings
-    /// button, reported by `VehicleSheetPager`. The button fades out
-    /// for as long as it is (see `SettingsButton`).
-    @State private var sheetCoversToolbar = false
-    /// The same for the recenter button, which hangs under the settings
-    /// button and so goes under a rising sheet sooner.
+    /// Whether the vehicle sheet covers the map's recenter button.
     @State private var sheetCoversRecenterButton = false
     /// Whether the user has moved the map off the selected vehicle, and
     /// the way back (see `RecenterButton`).
     @State private var mapRecentering = MapRecentering()
     /// Whether a vehicle sheet can rise over the toolbar's trailing item
-    /// at all in this window, reported by `VehicleSheetPager` — the
+    /// at all in this window, reported by `VehicleHomeContainer` — the
     /// common case, an iPhone in portrait, until it says otherwise.
     @State private var sheetCanCoverToolbar = true
     @State private var mapRegion = MKCoordinateRegion(
@@ -85,8 +129,6 @@ struct MainView: View {
     @State private var localeFallbackRegion: MKCoordinateRegion?
     /// Guards against kicking off a second geocode while one is running.
     @State private var isGeocodingLocaleRegion = false
-
-    @Namespace private var transition
 
     var currentVehicle: BBVehicle? {
         guard selectedVehicleIndex < displayedVehicles.count else {
@@ -116,26 +158,15 @@ struct MainView: View {
         let vehicle = BBVehicle(from: Vehicle(
             vin: "KNAFAKE0000000001",
             regId: "FAKE001",
-            model: "Kia EV6",
+            model: "起亚 K5 凯酷",
             accountId: account.id,
-            fuelType: .electric,
+            fuelType: .gas,
             generation: 3,
             odometer: Distance(length: 21_000, units: .kilometers)
         ))
         // 预置一份合理的车况，让 -OpenPage 冒烟测试能看到真实数值
         // （假客户端读取车辆自身保存的状态，而不是凭空生成）。
-        vehicle.evStatus = VehicleStatus.EVStatus(
-            charging: false,
-            chargeSpeed: 0,
-            evRange: VehicleStatus.FuelRange(
-                range: Distance(length: 412, units: .kilometers),
-                percentage: 78
-            ),
-            plugType: .unplugged,
-            chargeTime: .seconds(0),
-            targetSocAC: 90,
-            targetSocDC: 90
-        )
+        vehicle.gasRange = VehicleStatus.FuelRange(range: Distance(length: 412, units: .kilometers), percentage: 78)
         vehicle.lockStatus = .locked
         vehicle.climateStatus = VehicleStatus.ClimateStatus(
             defrostOn: false,
@@ -146,8 +177,12 @@ struct MainView: View {
         vehicle.doorOpen = VehicleStatus.DoorStatus(
             frontLeft: false, frontRight: false, backLeft: false, backRight: false
         )
+        vehicle.windowOpen = VehicleStatus.WindowStatus(
+            frontLeft: false, frontRight: false, backLeft: false, backRight: false
+        )
         vehicle.trunkOpen = false
         vehicle.hoodOpen = false
+        vehicle.sunroofOpen = false
         vehicle.tirePressureWarning = VehicleStatus.TirePressureWarning(
             frontLeft: false, frontRight: false, rearLeft: false, rearRight: false, all: false
         )
@@ -195,18 +230,29 @@ struct MainView: View {
         return shouldUpdate
     }
 
+    private var widgetSummaries: [WidgetVehicleSummary] {
+        guard !accounts.isEmpty else { return [] }
+        return displayedVehicles.map {
+            WidgetVehicleSummary($0, controls: QuickCommandSlots.widgetControls(vin: $0.vin))
+        }
+    }
+
     var body: some View {
         mainContent
-            .onChange(of: scenePhase) { old, new in
+            .onChange(of: scenePhase, initial: true) { old, new in
+                vehicleRefresh.lifecycle(active: new == .active, background: new == .background,
+                                         vehicle: currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext)
                 BBLogger.info(.app, "[SVI-\(instanceTag)] scenePhase \(old) → \(new) (idx=\(selectedVehicleIndex), count=\(displayedVehicles.count))")
                 if new == .background {
+                    weatherManager.cancel()
                     finishStoreWorkBeforeSuspension()
                 }
-                if new == .active {
-                    // The nightly check's default time follows the first
-                    // EV's schedule, which a refresh may have changed.
-                    Task { await LiveActivityManager.shared.syncNightlyCheck() }
-                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: QuickCommandSlots.changed)) { _ in
+                WidgetVehicleSummary.publish(widgetSummaries)
+            }
+            .onChange(of: widgetSummaries, initial: true) { _, summaries in
+                WidgetVehicleSummary.publish(summaries)
             }
             .onAppear {
             if ProcessInfo.processInfo.arguments.contains("-AutoOpenAddAccount") { showingAddAccount = true }
@@ -216,16 +262,58 @@ struct MainView: View {
                 NSLog("%@", "[SeedFakeAccount] requested, args=\(ProcessInfo.processInfo.arguments)")
                 Task { await seedFakeAccountForDebug() }
             }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-BLEKeyReadCheck") {
+                Task { @MainActor in
+                    guard let car = currentVehicle, let account = car.account else {
+                        print("[DKC] no selected vehicle")
+                        return
+                    }
+                    do {
+                        try await account.checkBLECapability(car, context: modelContext)
+                    } catch {
+                        print("[DKC] vehicle lookup failed", String(describing: type(of: error)), (error as? APIError)?.code ?? 0)
+                        return
+                    }
+                    guard car.bleFunc == "1" else {
+                        print("[DKC] capability unavailable")
+                        return
+                    }
+                    print("[DKC] supported")
+                    // Avoid racing the initial account and vehicle refresh.
+                    try? await Task.sleep(for: .seconds(4))
+                    do {
+                        let profile = try await account.fetchChinaVehicleProfile(vin: car.vin, modelContext: modelContext)
+                        func report(_ fields: [String: KiaJSONValue], path: String) {
+                            for (key, value) in fields {
+                                if ["protocolType", "vehicleType", "ccuCCS2ProtocolSupport"].contains(key) {
+                                    print("[DKC]", path + "." + key, value.intValue as Any)
+                                }
+                                if let nested = value.objectValue { report(nested, path: path + "." + key) }
+                            }
+                        }
+                        report(profile.raw, path: "profile")
+                        print("[DKC] profile sections", profile.raw.count, "window control", profile.supportsWindowOpenClose as Any,
+                              "excluded settings", profile.excludedCPWKeys.count)
+                    } catch {
+                        print("[DKC] profile unavailable", type(of: error), (error as? APIError)?.code ?? 0)
+                    }
+                    sheetPresentation.show(.digitalKey(vehicle: car))
+                }
+            }
+            #endif
             // 调试：-OpenPage status|autocare|userset|noti|reservation|more 直接打开页面做静态验证
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-OpenPage"),
                idx + 1 < ProcessInfo.processInfo.arguments.count,
                let acct = (try? modelContext.fetch(FetchDescriptor<BBAccount>()))?.first,
                let veh = acct.safeVehicles.first {
-                NSLog("%@", "[OpenPage] acct=\(acct.username) vehicles=\(acct.safeVehicles.count) page=\(ProcessInfo.processInfo.arguments[idx + 1])")
+                NSLog("%@", "[OpenPage] page=\(ProcessInfo.processInfo.arguments[idx + 1])")
                 switch ProcessInfo.processInfo.arguments[idx + 1] {
                 case "status": sheetPresentation.show(.vehicleStatus(vehicle: veh))
                 case "autocare": sheetPresentation.show(.autoCare(vehicle: veh))
+                case "trips": sheetPresentation.show(.tripDetails(vehicle: veh))
+                case "vehicleinfo": sheetPresentation.show(.vehicleInfo(vehicle: veh))
                 case "nccw": sheetPresentation.show(.nccwTest(vehicle: veh))
                 case "userset": sheetPresentation.show(.userSettings(vehicle: veh))
                 case "noti": sheetPresentation.show(.more(vehicle: veh))
@@ -233,7 +321,9 @@ struct MainView: View {
                 case "more": sheetPresentation.show(.more(vehicle: veh))
                 case "map": sheetPresentation.show(.vehicleMap(vehicle: veh))
                 case "settings": sheetPresentation.show(.settings)
-                case "scene": sheetPresentation.show(.scenePoC(vehicle: veh))
+                case "security": sheetPresentation.show(.accountInfo(account: acct))
+                case "scene": selectedTab = .vehicle
+                case "profile": selectedTab = .profile
                 default: break
                 }
             }
@@ -263,8 +353,8 @@ struct MainView: View {
                 if currentVehicle != nil {
                     updateMapRegion(reason: "initial view appearance")
                 }
-                Task {
-                    await loadVehiclesForAllAccounts()
+                if displayedVehicles.isEmpty, !accounts.isEmpty, !isLoading, !accounts.contains(where: { $0.regionEnum == .china && $0.brandEnum == .kia }) {
+                    Task { await loadVehiclesForAllAccounts() }
                 }
             }
             .onChange(of: currentVehicle?.location, initial: true) { _, _ in
@@ -303,10 +393,22 @@ struct MainView: View {
                     }
                 }
             }
-            .onChange(of: selectedVehicleIndex) { old, new in
-                BBLogger.info(.app, "[SVI] CHANGED \(old) → \(new) (vin=\(currentVehicle?.vin ?? "nil"))")
-                Task {
-                    await refreshCurrentVehicleIfNeeded(modelContext: modelContext)
+            .onChange(of: currentVehicle?.id) { _, _ in
+                vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext, reason: .vehicleChanged)
+            }
+            .onChange(of: selectedTab) { _, _ in
+                vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext, reason: .homePageVisible)
+            }
+            .onChange(of: pendingReservation, initial: true) { _, identifier in
+                guard !identifier.isEmpty else { return }
+                pendingReservation = ""
+                for (index, car) in displayedVehicles.enumerated() where car.isChinaKia {
+                    guard let saved = car.offlinePages.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value,
+                          !saved.cancelled, ReservationNotice.identifiers(saved).contains(identifier) else { continue }
+                    selectedVehicleIndex = index
+                    selectedTab = .vehicle
+                    sheetPresentation.show(.engineReservation(vehicle: car))
+                    break
                 }
             }
             .onReceive(
@@ -317,23 +419,18 @@ struct MainView: View {
                     $0.vin == vin
                 }) {
                     BBLogger.info(.app, "[SVI] selectVehicle notification → \(index) (vin=\(vin))")
+                    selectedTab = .vehicle
                     selectedVehicleIndex = index
+                    WidgetControlRoute.shared.pending = nil
+                    if let id = notification.userInfo?["control"] as? String,
+                       QuickCommandSlots.load(vin: vin).prefix(4).contains(id) {
+                        WidgetControlRoute.shared.pending = .init(vin: vin, command: id)
+                    }
                     updateMapRegion(reason: "deep link to vehicle")
                     // Asked for by name, the vehicle gets the map back
                     // even if it was already the one selected.
                     mapRecentering.recenter()
-                    Task {
-                        await refreshCurrentVehicleIfNeeded(modelContext: modelContext)
-                    }
-                }
-            }
-            .task {
-                while true {
-                    try? await Task.sleep(for: .seconds(60))
-                    // Skip refresh when backgrounded to avoid 0xdead10cc crashes
-                    // from holding SQLite file locks during suspension
-                    guard scenePhase == .active else { continue }
-                    await refreshCurrentVehicleIfNeeded(modelContext: modelContext)
+                    vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle, context: modelContext, reason: .homePageVisible)
                 }
             }
     }
@@ -376,6 +473,7 @@ struct MainView: View {
             .frame(height: 560)
         }
         .ignoresSafeArea()
+        .modifier(VehicleFallbackBackdrop())
     }
 
     /// The map under the vehicle sheet (the sheet itself is layered
@@ -459,61 +557,172 @@ struct MainView: View {
     /// its items.
     private static let navigationBarMargin: CGFloat = 16
 
-    /// Whether the settings button floats over the navigation stack
-    /// (`SettingsButton`) rather than sitting in its toolbar: only where
-    /// a vehicle sheet can rise over the toolbar's trailing item, which
-    /// is what the floating button gets out of the way of. Everywhere
-    /// else — beside a sheet that's a column in a wide window, in iPhone
-    /// Duo's side toolbar, with no vehicles to show — the toolbar places
-    /// the button itself.
-    private var settingsButtonFloats: Bool {
+    /// Float the recenter button where the card can cover the toolbar.
+    private var recenterButtonFloats: Bool {
         showsVehicles && sheetCanCoverToolbar
     }
 
-    @ViewBuilder
     private var mainContent: some View {
+        GeometryReader { window in
+            TabView(selection: $selectedTab) {
+                Tab("车况", systemImage: "gauge.with.dots.needle.33percent", value: MainTab.status) {
+                    statusTab
+                }
+                Tab("控车", systemImage: "car.side.fill", value: MainTab.vehicle) {
+                    vehicleTab(systemBottom: window.safeAreaInsets.bottom)
+                        .onPreferenceChange(ConsoleProgressKey.self) { consoleProgress = $0 }
+                        .toolbarVisibility(consoleProgress > 0 ? .hidden : .visible, for: .tabBar)
+                }
+                Tab("我的", systemImage: "person.crop.circle", value: MainTab.profile) {
+                    profileTab
+                }
+            }
+            .tabBarMinimizeBehavior(.never)
+            #if DEBUG
+            .task {
+                if ProcessInfo.processInfo.arguments.contains("-RestoreCachedPlace"), let car = currentVehicle {
+                    VehiclePlaceCache.shared.resolve(car)
+                }
+                guard ProcessInfo.processInfo.arguments.contains("-CheckNativeTabs") else { return }
+                await checkNativeTabs()
+            }
+            #endif
+            .tint(DSColor.accent)
+        }
+    }
+
+    #if DEBUG
+    private func checkNativeTabs() async {
+        func tabBar(in view: UIView) -> UITabBar? {
+            if let bar = view as? UITabBar { return bar }
+            for child in view.subviews {
+                if let bar = tabBar(in: child) { return bar }
+            }
+            return nil
+        }
+        for tab in [MainTab.vehicle, .profile, .status, .vehicle] {
+            guard !Task.isCancelled else { return }
+            selectedTab = tab
+            do { try await Task.sleep(for: .seconds(tab == .vehicle ? 3 : 1.5)) } catch { return }
+            for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+                for window in scene.windows {
+                    guard let bar = tabBar(in: window) else { continue }
+                    if tab == .vehicle {
+                        if let car = currentVehicle {
+                            let name = VehiclePlaceCache.shared.name(for: car)
+                            NSLog("[NativeTabs] coordinates=%@ ChineseAddress=%@", String(car.location?.hasCoordinates == true),
+                                  String(name?.unicodeScalars.contains { $0.properties.isIdeographic } == true))
+                        }
+                        // Sample the native overlay only. The separate Unity window
+                        // must be visible through the middle of the vehicle stage.
+                        let size = window.bounds.size
+                        let rect = CGRect(x: size.width * 0.25, y: size.height * 0.24,
+                                          width: size.width * 0.5, height: size.height * 0.1)
+                        let format = UIGraphicsImageRendererFormat()
+                        format.scale = 1
+                        format.opaque = false
+                        let image = UIGraphicsImageRenderer(bounds: rect, format: format).image { ctx in
+                            window.layer.render(in: ctx.cgContext)
+                        }
+                        if let cg = image.cgImage {
+                            let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+                            context?.interpolationQuality = .high
+                            context?.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                            NSLog("[NativeTabs] native overlay alpha=%d/255 unity=%@",
+                                  Int(context?.data?.load(fromByteOffset: 3, as: UInt8.self) ?? 255), String(UnityRuntimeManager.shared.isPresenting(in: ObjectIdentifier(window))))
+                        }
+                    }
+                    NSLog("[NativeTabs] %@ selected=%@ items=%d hidden=%@ bottom=%.1f",
+                          String(describing: tab), bar.selectedItem?.title ?? "-", bar.items?.count ?? 0,
+                          String(bar.isHidden), collapsedBottomInset)
+                }
+            }
+        }
+    }
+    #endif
+
+    private func vehicleTab(systemBottom: CGFloat) -> some View {
+        vehicleContent(systemBottom: systemBottom)
+            .background { DSColor.canvas.ignoresSafeArea().modifier(VehicleFallbackBackdrop()) }
+            .modifier(VehicleUnityPresentation(
+                active: selectedTab == .vehicle && !showingAddAccount,
+                engineRunning: showsVehicles && currentVehicle?.engineOn == true,
+                mirrors: VehicleMirrorPreferences.shared.state(for: showsVehicles ? currentVehicle : nil),
+                weather: weatherManager.renderWeather,
+                chinaClock: useChinaClock
+            ))
+    }
+
+    private var statusTab: some View {
+        NavigationStack {
+            if showsVehicles, let vehicle = currentVehicle {
+                VehicleStatusDetailView(vehicle: vehicle)
+            } else {
+                DSPage {
+                    DSEmptyStateView(
+                        icon: "gauge.with.dots.needle.33percent",
+                        title: "暂无车辆状态",
+                        message: "请先在「我的」中登录账号并绑定车辆",
+                        actionTitle: "前往登录",
+                        action: { selectedTab = .profile }
+                    )
+                }
+                .navigationTitle("车况")
+                .navigationBarTitleDisplayMode(.large)
+            }
+        }
+        .tint(DSColor.accent)
+    }
+
+    private var profileTab: some View {
+        ProfileView(
+            accounts: accounts,
+            vehicles: accounts.isEmpty ? [] : displayedVehicles,
+            currentVehicle: accounts.isEmpty ? nil : currentVehicle,
+            onLoginComplete: {
+                lastError = nil
+                selectedTab = .vehicle
+                if displayedVehicles.isEmpty {
+                    Task { await loadVehiclesForAllAccounts() }
+                }
+            }
+        )
+    }
+
+    private func vehicleContent(systemBottom: CGFloat) -> some View {
         ZStack {
             navigationContent
-            // Where the navigation bar would put its trailing item — see
-            // `SettingsButton` for why it isn't one here.
-            if settingsButtonFloats {
-                VStack(spacing: RecenterButton.spacing) {
-                    SettingsButton(isCovered: $sheetCoversToolbar) {
-                        showingSettings = true
-                    }
-                    .matchedTransitionSource(id: "settings", in: transition)
-                    // Under the settings button, once the user has moved
-                    // the map off the vehicle.
-                    RecenterButton(recentering: mapRecentering, isCovered: $sheetCoversRecenterButton)
-                }
-                .padding(.trailing, Self.navigationBarMargin)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            if recenterButtonFloats {
+                RecenterButton(recentering: mapRecentering, isCovered: $sheetCoversRecenterButton)
+                    .padding(.trailing, Self.navigationBarMargin)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
-            // Apple-Maps-style layout: map under, paged sheet on top.
-            // `VehicleSheetPager` owns the horizontal ScrollView that
-            // pages between vehicles, plus each card's chrome (glass +
-            // drag handle). It sits ABOVE the navigation stack and the
-            // settings button so an expanded card can rise through the
-            // toolbar row to the status bar, the way a system sheet
-            // would (the settings button fades out of its way —
-            // `sheetCoversToolbar`); collapsed, everything above the
-            // card (settings button, map marker) stays tappable.
+            // Full-page vehicle home. It renders one selected vehicle
+            // directly; the vehicle page's vertical ScrollView is the
+            // only scroll container in this interaction path.
             if showsVehicles {
-                // The pager lays itself out through the safe areas and
-                // is handed their insets as a value — see its `body`.
+                // The home host lays itself out through the safe areas
+                // and is handed their insets as a value.
                 GeometryReader { geo in
-                    VehicleSheetPager(
+                    // Keep the camera reference stable while the native bar hides.
+                    let bottom = consoleProgress > 0 ? max(systemBottom, collapsedBottomInset) : geo.safeAreaInsets.bottom
+                    VehicleHomeContainer(
                         bbVehicles: displayedVehicles,
                         selectedVehicleIndex: $selectedVehicleIndex,
                         onSuccessfulRefresh: { lastError = nil },
                         mfaState: mfaState,
                         sheetPresentation: sheetPresentation,
-                        safeAreaInsets: geo.safeAreaInsets,
+                        safeAreaInsets: EdgeInsets(top: geo.safeAreaInsets.top, leading: geo.safeAreaInsets.leading,
+                                                   bottom: bottom, trailing: geo.safeAreaInsets.trailing),
+                        systemBottomInset: systemBottom,
                         mapInsets: $mapSheetInsets,
-                        coversToolbar: $sheetCoversToolbar,
                         coversRecenterButton: $sheetCoversRecenterButton,
                         canCoverToolbar: $sheetCanCoverToolbar
                     )
+                    .onChange(of: bottom, initial: true) { _, inset in
+                        if consoleProgress == 0 { collapsedBottomInset = inset }
+                    }
                 }
             }
         }
@@ -523,67 +732,26 @@ struct MainView: View {
     private var navigationContent: some View {
         NavigationStack {
             stateContent
+                .containerBackground(.clear, for: .navigation)
                 .toolbar {
-                    if !settingsButtonFloats {
-                        // The recenter button, where the settings button
-                        // is the toolbar's: beside it, on the inside, so
-                        // that the settings button doesn't move when
-                        // this one comes and goes.
-                        if showsVehicles, mapRecentering.isOffCenter {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    mapRecentering.recenter()
-                                } label: {
-                                    Image(systemName: RecenterButton.systemImage)
-                                        .foregroundStyle(.primary)
-                                }
-                                .accessibilityLabel(RecenterButton.label)
-                            }
-                        }
-                        // Real toolbar button — system-sized hit target
-                        // (44pt) in the navigation bar's trailing slot.
+                    if !recenterButtonFloats, showsVehicles, mapRecentering.isOffCenter {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
-                                showingSettings = true
+                                mapRecentering.recenter()
                             } label: {
-                                Image(systemName: "gearshape.fill")
+                                Image(systemName: RecenterButton.systemImage)
                                     .foregroundStyle(.primary)
                             }
-                            .matchedTransitionSource(id: "settings", in: transition)
+                            .accessibilityLabel(RecenterButton.label)
                         }
                     }
                 }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView()
-                    .navigationTransition(
-                        .zoom(sourceID: "settings", in: transition),
-                    )
-            }
-            // Add Account + Troubleshooting sheets used to live on
-            // EmptyAccountsView, but its view-tree gets unmounted by
-            // the scenePhase guard above on brief background flips
-            // (Password autofill, screenshot capture — issue #59).
-            // Owning the state + .sheet here keeps them open across
-            // those transitions.
             .sheet(isPresented: $showingAddAccount) {
                 NavigationView {
-                    AddAccountView()
+                    AddAccountView(defaultBrand: .fake)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("取消") { showingAddAccount = false }
-                            }
-                        }
-                }
-                .navigationTransition(
-                    .zoom(sourceID: "add-account", in: transition),
-                )
-            }
-            .sheet(isPresented: $showingTroubleshooting) {
-                NavigationStack {
-                    TroubleshootingView()
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("完成") { showingTroubleshooting = false }
                             }
                         }
                 }
@@ -661,7 +829,9 @@ struct MainView: View {
             }
         case .tripDetails(let vehicle):
             NavigationView {
-                TripDetailsView(bbVehicle: vehicle)
+                Group {
+                    ChinaTripView(vehicle: vehicle)
+                }
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Button("完成") { sheetPresentation.dismiss() }
@@ -677,12 +847,8 @@ struct MainView: View {
                         }
                     }
             }
-        case .climateSettings(let vehicle):
-            ClimateSettingsSheet(vehicle: vehicle)
-        case .chargeLimitSettings(let vehicle):
-            ChargeLimitSettingsSheet(vehicle: vehicle)
-        case .chargingSchedule(let vehicle):
-            ChargingScheduleSheet(vehicle: vehicle)
+        case .climateSettings(let vehicle, let extreme):
+            ClimateSettingsSheet(vehicle: vehicle, extreme: extreme)
         case .vehicleStatus(let vehicle):
             NavigationView {
                 VehicleStatusDetailView(vehicle: vehicle)
@@ -694,7 +860,7 @@ struct MainView: View {
             }
         case .nccwTest(let vehicle):
             NavigationView {
-                KiaNccwWebView(vehicle: vehicle)
+                SafetyScoreView(vehicle: vehicle)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Button("完成") { sheetPresentation.dismiss() }
@@ -741,31 +907,21 @@ struct MainView: View {
                     }
             }
             .presentationDetents([.large])
-        case .settings:
-            // SettingsView 自带导航容器与"完成"按钮，这里不再包一层。
-            SettingsView()
-        case .scenePoC(let vehicle):
+        case .digitalKey(let vehicle):
             NavigationView {
-                VehicleSceneView(vehicle: vehicle, paintColor: UIColor(vehicle.primaryColor))
-                    .ignoresSafeArea(edges: .bottom)
-                    .overlay(alignment: .bottom) {
-                        // 车模许可（CC BY 4.0）要求署名。
-                        Text("车模：Kia K5 by print3deasy · CC BY 4.0")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.bottom, DSSpacing.md)
-                    }
-                    .navigationTitle("车辆 3D")
-                    .navigationBarTitleDisplayMode(.inline)
+                BLEKeyManagementView(vehicle: vehicle)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Button("完成") { sheetPresentation.dismiss() }
                         }
                     }
             }
+        case .settings:
+            // SettingsView 自带导航容器与"完成"按钮，这里不再包一层。
+            SettingsView()
         case .userSettings(let vehicle):
             NavigationView {
-                KiaCpwWebView(vehicle: vehicle)
+                KiaCpwSettingsView(vehicle: vehicle)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
@@ -777,93 +933,61 @@ struct MainView: View {
         }
     }
 
-    /// State-dispatched body content (empty / loading / populated).
-    /// Factored out of `mainContent` so it can sit inside a
-    /// `GlassEffectContainer` with the floating settings button.
+    private var needsBinding: Bool {
+        displayedVehicles.isEmpty && !accounts.isEmpty && accounts.allSatisfy {
+            $0.safeVehicles.isEmpty && unboundAccounts.contains($0.id)
+        }
+    }
+
     @ViewBuilder
     private var stateContent: some View {
-        Group {
-            // Note: previously branched on `scenePhase != .active`
-            // and rendered `Color.clear` to dodge `@Query` reads
-            // during background → 0xdead10cc kill. That guard
-            // hasn't actually prevented the crashes (they keep
-            // showing up in TestFlight reports) and the
-            // unmount-on-background was breaking sheet survival,
-            // scroll-position restoration, and generally making
-            // the app feel clunky. Removed.
-            if accounts.isEmpty {
-                    EmptyAccountsView(
-                        transition: transition,
-                        showingAddAccount: $showingAddAccount,
-                        showingTroubleshooting: $showingTroubleshooting
-                    )
-                } else if displayedVehicles.isEmpty || lastError != nil {
-                    EmptyVehiclesView(
-                        isLoading: $isLoading,
-                        lastError: $lastError,
-                        onRetry: { await loadVehiclesForAllAccounts() },
-                    )
-                } else {
-                    // 车辆页面：整页深色背景 + 车模与操作，不再以地图为底。
-                    pageBackground
+        if accounts.isEmpty {
+            GuestVehicleHome { selectedTab = .profile }
+        } else if needsBinding, !isLoading, lastError == nil {
+            ContentUnavailableView {
+                Label("尚未绑定车辆", systemImage: "car.badge.plus")
+            } description: {
+                Text("请在起亚官方网页核对账号并完成绑定，返回后请点击“重新检查”。")
+            } actions: {
+                Button("绑定爱车") { showBindingHelp = true }
+                    .buttonStyle(.glassProminent)
+                Button("重新检查") { Task { await loadVehiclesForAllAccounts() } }
+            }
+            .alert("打开起亚绑定网页？", isPresented: $showBindingHelp) {
+                Button("继续") {
+                    guard let url = accounts.lazy.compactMap({ $0.vehicleBindingURL }).first else {
+                        bindingUnavailable = true
+                        return
+                    }
+                    openBindingURL(url) { accepted in
+                        if !accepted { bindingUnavailable = true }
+                    }
                 }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("链接含当前登录凭证，浏览器可能保留访问记录。请勿分享链接。也可在起亚官方 App 中绑定后返回。")
+            }
+            .alert("无法打开绑定网页", isPresented: $bindingUnavailable) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("请重新登录后再试，或使用同一账号在起亚官方 App 中绑定爱车，完成后返回这里。")
+            }
+        } else if displayedVehicles.isEmpty || lastError != nil {
+            EmptyVehiclesView(
+                isLoading: $isLoading,
+                lastError: $lastError,
+                onRetry: { await loadVehiclesForAllAccounts() }
+            )
+        } else {
+            pageBackground
         }
     }
 }
 
-/// The settings button where a vehicle sheet can rise over the toolbar's
-/// trailing item (`MainView.settingsButtonFloats` — an iPhone in
-/// portrait): a 44pt glass circle around the gear, drawn the way the
-/// navigation bar draws a trailing item, but floating over the
-/// navigation stack (and under the vehicle sheet) instead of living in
-/// its toolbar. While an expanded sheet stands over it, it fades out and
-/// stops taking taps — the sheet's rounded corner would otherwise leave
-/// a slice of it showing, out of reach behind the sheet.
-///
-/// A toolbar item can't step aside like that. The bar draws an item's
-/// glass itself, and the glass stays put when the item's content fades
-/// or shrinks — its top shows above the expanded sheet. Without that
-/// glass, the map draws its scroll edge effect behind the bar for the
-/// item's legibility: a blurred band across the top of the screen.
-/// Removing and re-adding the item as the sheet went up and down has
-/// left it on screen, dead. And hiding the whole bar slides it away and
-/// re-lays out everything under it, stalling the sheet mid-spring.
-private struct SettingsButton: View {
-    /// True while an expanded vehicle sheet stands over the button. A
-    /// binding so that only this button reads it: flipping it mid-
-    /// animation then re-renders the button alone, not all of
-    /// `MainView` (which costs a frame).
-    @Binding var isCovered: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "gearshape.fill")
-                // The size the navigation bar gives a symbol.
-                .imageScale(.large)
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                // The whole circle takes taps, not just the symbol.
-                .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
-        }
-        .buttonStyle(.plain)
-        .opacity(isCovered ? 0 : 1)
-        .allowsHitTesting(!isCovered)
-    }
-}
-
-/// Puts the map back on the selected vehicle. It shows only once the
-/// user has moved the map off it (`MapRecentering`), under the settings
-/// button where that one floats, and like it gets out of the way of a
-/// vehicle sheet rising over it. (Where the settings button is the
-/// toolbar's, so is this — see `navigationContent`.)
+/// Puts the map back on the selected vehicle after it has been moved.
 struct RecenterButton: View {
     static let systemImage = "scope"
     static let label: LocalizedStringKey = "Center on Vehicle"
-    /// Gap between the settings button and this one. (The pager's
-    /// `recenterButtonDrop` is this plus the button's height.)
-    static let spacing: CGFloat = 8
 
     let recentering: MapRecentering
     @Binding var isCovered: Bool
@@ -896,7 +1020,7 @@ extension MainView {
     /// Smallest window iPadOS / Mac may resize us to. Tall enough
     /// that the collapsed card plus a strip of map stay usable; the
     /// card's content scrolls in place (see
-    /// `VehicleSheetPager.cardLayout(for:geo:)`) if the window is
+    /// `VehicleHomeContainer.cardLayout(for:geo:)`) if the window is
     /// still too short for it. No-op on iPhone, where scenes aren't
     /// resizable (`sizeRestrictions` is nil).
     private static let minimumWindowSize = CGSize(width: 375, height: 480)
@@ -924,7 +1048,7 @@ extension MainView {
 
         guard vehicle.coordinate != nil else {
             BBLogger.error(.app, "MapCentering: Vehicle \(vehicle.displayName) has no coordinate")
-            applyMissingLocationFallback()
+            if !vehicle.isChinaKia { applyMissingLocationFallback() }
             return
         }
 
@@ -1057,7 +1181,10 @@ extension MainView {
         }
     }
 
+    @MainActor
     private func loadVehiclesForAllAccounts() async {
+        guard !isLoading else { return }
+        unboundAccounts.removeAll()
         let wasEmpty = await MainActor.run {
             isLoading = true
             lastError = nil
@@ -1071,6 +1198,9 @@ extension MainView {
             do {
                 try await account.initialize(modelContext: modelContext)
                 try await account.loadVehicles(modelContext: modelContext)
+                if account.brandEnum == .kia, account.regionEnum == .china, account.safeVehicles.isEmpty {
+                    unboundAccounts.insert(account.id)
+                }
                 hasSuccessfulAccount = true
             } catch {
                 let user = account.username
@@ -1088,7 +1218,7 @@ extension MainView {
 
         await MainActor.run {
             isLoading = false
-            if hasSuccessfulAccount || !displayedVehicles.isEmpty {
+            if (hasSuccessfulAccount && latestError == nil) || !displayedVehicles.isEmpty {
                 lastError = nil
             } else {
                 lastError = latestError
@@ -1102,41 +1232,8 @@ extension MainView {
                 )
             }
         }
-        await loadStatusForAllVehicles()
     }
 
-    private func loadStatusForAllVehicles() async {
-        for bbVehicle in displayedVehicles {
-            if let lastUpdated = bbVehicle.lastUpdated,
-               lastUpdated > Date().addingTimeInterval(-300) {
-                continue
-            }
-
-            do {
-                if let account = bbVehicle.account {
-                    let status = try await account.fetchVehicleStatus(
-                        for: bbVehicle,
-                        modelContext: modelContext,
-                    )
-                    bbVehicle.updateStatus(with: status)
-                    // Save before reloading widget timelines so the
-                    // widget process sees the fresh `lastUpdated` and
-                    // doesn't re-fire its own HTTP fetch. See the
-                    // detailed note in MainViewRefresh.refreshStatus.
-                    try? modelContext.save()
-
-                    await MainActor.run {
-                        WidgetCenter.shared.reloadTimelines(
-                            ofKind: "BetterBlueWidget",
-                        )
-                    }
-                }
-
-            } catch {
-                BBLogger.warning(.app, "MainView: Failed to load status for vehicle \(bbVehicle.vin): \(error)")
-            }
-        }
-    }
 
 }
 

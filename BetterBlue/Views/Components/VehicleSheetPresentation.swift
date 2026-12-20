@@ -42,10 +42,9 @@ final class VehicleSheetPresentation {
         case vehicleConfiguration(vehicle: BBVehicle)
         case tripDetails(vehicle: BBVehicle)
         case surroundView(vehicle: BBVehicle)
-        case climateSettings(vehicle: BBVehicle)
-        case chargeLimitSettings(vehicle: BBVehicle)
-        case chargingSchedule(vehicle: BBVehicle)
+        case climateSettings(vehicle: BBVehicle, extreme: ClimateOptions.KiaExtreme? = nil)
         case vehicleStatus(vehicle: BBVehicle)
+        case digitalKey(vehicle: BBVehicle)
         case autoCare(vehicle: BBVehicle)
         case userSettings(vehicle: BBVehicle)
         case more(vehicle: BBVehicle)
@@ -53,10 +52,9 @@ final class VehicleSheetPresentation {
         case nccwTest(vehicle: BBVehicle)
         /// 车辆位置：整页地图，独立于主页面
         case vehicleMap(vehicle: BBVehicle)
-        /// 设置：主页面右上角的齿轮入口
+        /// Standalone settings for routes that present it as a sheet.
         case settings
         /// Phase 1：RealityKit 车辆渲染 PoC
-        case scenePoC(vehicle: BBVehicle)
 
         /// `Identifiable` for `.sheet(item:)`. Embedding the
         /// vehicle/account id means re-triggering on the *same*
@@ -72,10 +70,9 @@ final class VehicleSheetPresentation {
             case .vehicleConfiguration(let v): return "vehicleConfiguration:\(v.id)"
             case .tripDetails(let v): return "tripDetails:\(v.id)"
             case .surroundView(let v): return "surroundView:\(v.id)"
-            case .climateSettings(let v): return "climateSettings:\(v.id)"
-            case .chargeLimitSettings(let v): return "chargeLimitSettings:\(v.id)"
-            case .chargingSchedule(let v): return "chargingSchedule:\(v.id)"
+            case .climateSettings(let v, _): return "climateSettings:\(v.id)"
             case .vehicleStatus(let v): return "vehicleStatus:\(v.id)"
+            case .digitalKey(let v): return "digitalKey:\(v.id)"
             case .autoCare(let v): return "autoCare:\(v.id)"
             case .userSettings(let v): return "userSettings:\(v.id)"
             case .more(let v): return "more:\(v.id)"
@@ -83,7 +80,6 @@ final class VehicleSheetPresentation {
             case .nccwTest(let v): return "nccwTest:\(v.id)"
             case .vehicleMap(let v): return "vehicleMap:\(v.id)"
             case .settings: return "settings"
-            case .scenePoC(let v): return "scenePoC:\(v.id)"
             }
         }
     }

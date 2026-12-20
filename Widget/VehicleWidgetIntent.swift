@@ -13,8 +13,8 @@ import WidgetKit
 
 struct VehicleWidgetIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource =
-        "Vehicle Widget Configuration"
-    static let description = IntentDescription("Choose a vehicle and buttons for the widget")
+        "桌面常用功能"
+    static let description = IntentDescription("选择车辆和常用功能")
 
     @Parameter(
         title: "Vehicle",
@@ -24,16 +24,13 @@ struct VehicleWidgetIntent: WidgetConfigurationIntent {
 
     /// Background override for this widget. "Default" follows the
     /// vehicle's configured background color.
+    @Parameter(title: "跟随首页操作", default: true)
+    var followHome: Bool
+
     @Parameter(title: "Background")
     var background: WidgetBackgroundEntity?
 
-    /// Append the numeric battery / fuel percentage after the range
-    /// (e.g. "276 mi · 92%"), colored like the range. Default on, so
-    /// widgets that predate these toggles keep showing the percentage.
-    @Parameter(title: "Show EV Percentage", default: true)
-    var showEVPercentage: Bool
-
-    @Parameter(title: "Show Gas Percentage", default: true)
+    @Parameter(title: "显示油量百分比", default: true)
     var showGasPercentage: Bool
 
     // Configurable button slots. Optional so widgets configured before
@@ -85,12 +82,13 @@ struct VehicleWidgetIntent: WidgetConfigurationIntent {
         let slots: [(WidgetActionEntity?, WidgetColorEntity?)] = [
             (action1, color1), (action2, color2), (action3, color3), (action4, color4)
         ]
-        if slots.allSatisfy({ $0.0 == nil }) {
-            return [.lock, .unlock, .startClimate, .stopClimate].map {
-                ConfiguredWidgetButton(action: $0, colorName: nil)
-            }
-        }
-        return slots.compactMap { action, color in
+        let defaults = UserDefaults(suiteName: AppIdentifiers.appGroup)
+        let legacy = slots.allSatisfy { $0.0 == nil }
+        let classic: [WidgetActionEntity] = [.lock, .unlock, .startClimate, .stopClimate]
+        return slots.enumerated().compactMap { index, slot in
+            guard defaults?.object(forKey: "widget.slot.\(index + 1).visible") as? Bool != false else { return nil }
+            let (action, color) = slot
+            if legacy { return ConfiguredWidgetButton(action: classic[index], colorName: nil) }
             guard let action, action.kind != .none else { return nil }
             return ConfiguredWidgetButton(action: action, colorName: color?.paletteName)
         }
@@ -217,18 +215,14 @@ enum WidgetActionKind: String, Sendable {
     case unlock
     case startClimate
     case stopClimate
-    case startCharge
-    case stopCharge
     case none
 
     var defaultTitle: String {
         switch self {
         case .lock: "Lock"
         case .unlock: "Unlock"
-        case .startClimate: "Start Climate"
+        case .startClimate: "启动默认场景"
         case .stopClimate: "Stop Climate"
-        case .startCharge: "Start Charge"
-        case .stopCharge: "Stop Charge"
         case .none: "None"
         }
     }
@@ -241,8 +235,6 @@ enum WidgetActionKind: String, Sendable {
         case .unlock: "lock.open.fill"
         case .startClimate: "fan"
         case .stopClimate: "fan.slash"
-        case .startCharge: "bolt.fill"
-        case .stopCharge: "bolt.slash.fill"
         case .none: "circle.dashed"
         }
     }
@@ -254,8 +246,6 @@ enum WidgetActionKind: String, Sendable {
         case .unlock: vehicle.unlockColor
         case .startClimate: vehicle.startClimateColor
         case .stopClimate: vehicle.stopColor
-        case .startCharge: vehicle.chargingColor
-        case .stopCharge: vehicle.stopColor
         case .none: Color.gray
         }
     }
@@ -322,14 +312,12 @@ struct WidgetActionEntity: AppEntity, Identifiable, Sendable {
             .unlock,
             .startClimate,
             .stopClimate,
-            .fixed(.startCharge),
-            .fixed(.stopCharge)
         ]
         for preset in presets {
             options.append(WidgetActionEntity(
                 id: "preset:\(preset.id.uuidString)",
                 kindRaw: WidgetActionKind.startClimate.rawValue,
-                title: "Start Climate – \(preset.presetName)",
+                title: "智能场景 · \(preset.presetName)",
                 iconName: preset.presetIcon,
                 presetId: preset.id,
                 presetVin: preset.vehicleVin,
@@ -377,7 +365,21 @@ struct WidgetActionOptionsProvider: DynamicOptionsProvider {
     }
 }
 
+struct GarageControl: Codable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let icon: String
+
+    static let defaults = [
+        Self(id: "engine", title: "引擎", icon: "power"),
+        Self(id: "doors", title: "车门锁", icon: "lock"),
+        Self(id: "windows", title: "车窗", icon: "car.window.right"),
+        Self(id: "hornLight", title: "闪灯鸣笛", icon: "light.beacon.max")
+    ]
+}
+
 struct VehicleEntity: AppEntity {
+    var homeControls: [GarageControl] = GarageControl.defaults
     static let typeDisplayRepresentation: TypeDisplayRepresentation =
         "Vehicle"
     static let defaultQuery = VehicleQuery()
@@ -386,20 +388,10 @@ struct VehicleEntity: AppEntity {
     var displayName: String
     var vin: String
     var fuelType: FuelType
-    /// Formatted "primary" range — EV for vehicles with electric
-    /// capability, gas otherwise. Kept as the default surface for
-    /// simple "what's my range" shortcuts; use `evRange` / `gasRange`
-    /// for PHEVs that need both axes independently.
     @Property(title: "Range")
     var rangeText: String
-    /// "Primary" percentage — EV battery for EVs, gas tank for ICE.
-    /// Same compatibility role as `rangeText`. For unambiguous reads,
-    /// use `evBatteryPercentage` / `gasFuelPercentage`.
-    @Property(title: "Battery Percentage")
-    var batteryPercentage: Double?
     var backgroundColorName: String
     var primaryColorName: String?
-    var chargingColorName: String?
     var gasColorName: String?
     var lockColorName: String?
     var unlockColorName: String?
@@ -416,28 +408,8 @@ struct VehicleEntity: AppEntity {
     // surfaces them with the raw camelCase name (or, on some OS
     // versions, hides them entirely under "Other Details").
     //
-    // All operational state is optional because: the underlying
-    // status may not have arrived yet for a new vehicle; or the
-    // vehicle's fuel type doesn't support that signal (a pure ICE
-    // car has no `pluggedIn`).
-
     @Property(title: "Is Locked")
     var isLocked: Bool?
-
-    @Property(title: "Is Plugged In")
-    var isPluggedIn: Bool?
-
-    @Property(title: "Is Charging")
-    var isCharging: Bool?
-
-    @Property(title: "Charge Speed (kW)")
-    var chargeSpeedKilowatts: Double?
-
-    @Property(title: "Charge Time Remaining (minutes)")
-    var chargeTimeRemainingMinutes: Int?
-
-    @Property(title: "Target State of Charge")
-    var targetStateOfCharge: Int?
 
     @Property(title: "Is Climate On")
     var isClimateOn: Bool?
@@ -465,29 +437,6 @@ struct VehicleEntity: AppEntity {
 
     @Property(title: "Brand")
     var brand: String?
-
-    // MARK: - Fuel-type-specific range + percentage
-    //
-    // The legacy `rangeText` / `batteryPercentage` pair has fuel-
-    // type-dependent semantics (EV battery for EVs, gas tank for
-    // ICE). The properties below are unambiguous: `evRange` only
-    // populates for EV-capable vehicles, `gasRange` only for cars
-    // with a gas tank. PHEVs populate BOTH, which is the only way
-    // a Shortcut can read both readings off a single vehicle.
-
-    /// Formatted EV range (e.g. "129 mi"). `nil` for ICE-only cars.
-    @Property(title: "EV Range")
-    var evRange: String?
-
-    /// EV range as a raw number in the user's preferred distance
-    /// unit — usable in Shortcuts math (e.g. "if EV Range Value
-    /// is less than 50"). `nil` for ICE-only cars.
-    @Property(title: "EV Range Value")
-    var evRangeValue: Double?
-
-    /// EV battery state of charge (0–100). `nil` for ICE-only cars.
-    @Property(title: "EV Battery Percentage")
-    var evBatteryPercentage: Double?
 
     /// Formatted gas range (e.g. "300 mi"). `nil` for pure EVs.
     @Property(title: "Gas Range")
@@ -517,12 +466,11 @@ struct VehicleEntity: AppEntity {
     var odometer: Double?
 
     var primaryColor: Color { CustomColor.color(forName: primaryColorName, default: "blue") }
-    var chargingColor: Color { CustomColor.color(forName: chargingColorName, default: "green") }
     var gasColor: Color { CustomColor.color(forName: gasColorName, default: "orange") }
-    var lockColor: Color { CustomColor.color(forName: lockColorName, default: "red") }
-    var unlockColor: Color { CustomColor.color(forName: unlockColorName, default: "green") }
+    var lockColor: Color { CustomColor.color(forName: lockColorName, default: "green") }
+    var unlockColor: Color { CustomColor.color(forName: unlockColorName, default: "orange") }
     var startClimateColor: Color { CustomColor.color(forName: startClimateColorName, default: "blue") }
-    var stopColor: Color { CustomColor.color(forName: stopColorName, default: "red") }
+    var stopColor: Color { CustomColor.color(forName: stopColorName, default: "gray") }
 
     var selectedPreset: ClimatePresetEntity? {
         presets.first(where: \.isSelected)
@@ -536,8 +484,8 @@ struct VehicleEntity: AppEntity {
         if !rangeText.isEmpty, rangeText != "--" {
             subtitleParts.append(rangeText)
         }
-        if let battery = batteryPercentage {
-            subtitleParts.append("\(Int(battery))%")
+        if let fuel = gasFuelPercentage {
+            subtitleParts.append("\(Int(fuel))%")
         }
         let subtitle = subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · ")
         return DisplayRepresentation(
@@ -562,11 +510,10 @@ struct VehicleEntity: AppEntity {
         vin: String,
         fuelType: FuelType,
         rangeText: String,
-        batteryPercentage: Double?,
+        gasFuelPercentage: Double?,
         timestamp: Date,
         backgroundColorName: String = "default",
         primaryColorName: String? = nil,
-        chargingColorName: String? = nil,
         gasColorName: String? = nil,
         lockColorName: String? = nil,
         unlockColorName: String? = nil,
@@ -575,7 +522,7 @@ struct VehicleEntity: AppEntity {
         presets: [ClimatePresetEntity] = []
     ) {
         // Non-wrapped properties first — `@Property` setters (used
-        // below for rangeText/batteryPercentage) require self to be
+        // below for rangeText/gasFuelPercentage) require self to be
         // fully initialized.
         self.id = id
         self.displayName = displayName
@@ -584,7 +531,6 @@ struct VehicleEntity: AppEntity {
         self.timestamp = timestamp
         self.backgroundColorName = backgroundColorName
         self.primaryColorName = primaryColorName
-        self.chargingColorName = chargingColorName
         self.gasColorName = gasColorName
         self.lockColorName = lockColorName
         self.unlockColorName = unlockColorName
@@ -594,7 +540,7 @@ struct VehicleEntity: AppEntity {
 
         // Wrapped properties — safe to set now that self is initialized.
         self.rangeText = rangeText
-        self.batteryPercentage = batteryPercentage
+        self.gasFuelPercentage = gasFuelPercentage
     }
 
     init(from bbVehicle: BBVehicle, with unit: Distance.Units, allPresets: [ClimatePresetEntity]) {
@@ -603,13 +549,20 @@ struct VehicleEntity: AppEntity {
         // through the wrapper, which requires `self` to be fully
         // initialized — so we have to finish the plain stored
         // properties before touching the wrapped ones.
+        #if os(iOS)
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppIdentifiers.appGroup) != nil,
+           let data = UserDefaults(suiteName: AppIdentifiers.appGroup)?.data(forKey: "vehicle-widget.controls.v1"),
+           let summaries = try? JSONDecoder().decode([WidgetVehicleSummary].self, from: data),
+           let controls = summaries.first(where: { $0.id == bbVehicle.id })?.controls, controls.count == 4 {
+            homeControls = controls
+        }
+        #endif
         id = bbVehicle.id
         displayName = bbVehicle.displayName
         vin = bbVehicle.vin
         fuelType = bbVehicle.fuelType
         backgroundColorName = bbVehicle.backgroundColorName
         primaryColorName = bbVehicle.primaryColorName
-        chargingColorName = bbVehicle.chargingColorName
         gasColorName = bbVehicle.gasColorName
         lockColorName = bbVehicle.lockColorName
         unlockColorName = bbVehicle.unlockColorName
@@ -617,24 +570,6 @@ struct VehicleEntity: AppEntity {
         stopColorName = bbVehicle.stopColorName
         timestamp = bbVehicle.lastUpdated ?? Date()
 
-        // Compute per-fuel-type range/percentage separately so PHEVs
-        // (which have BOTH ev + gas data) populate both axes — and
-        // so the unambiguous `evRange` / `gasRange` Shortcuts
-        // properties always reflect their respective source. Each
-        // tuple carries both the formatted text and the raw numeric
-        // value (converted into the user's preferred unit) so
-        // Shortcuts can branch on the number.
-        let resolvedEV: (text: String?, value: Double?, percent: Double?) = {
-            guard bbVehicle.fuelType.hasElectricCapability,
-                  bbVehicle.modelContext != nil,
-                  let ev = bbVehicle.evStatus,
-                  ev.evRange.range.length > 0 else {
-                return (nil, nil, nil)
-            }
-            let value = ev.evRange.range.units.convert(ev.evRange.range.length, to: unit)
-            let text = ev.evRange.range.units.format(ev.evRange.range.length, to: unit)
-            return (text, value, ev.evRange.percentage)
-        }()
         let resolvedGas: (text: String?, value: Double?, percent: Double?) = {
             guard bbVehicle.modelContext != nil,
                   let gas = bbVehicle.gasRange,
@@ -646,72 +581,28 @@ struct VehicleEntity: AppEntity {
             return (text, value, gas.percentage)
         }()
 
-        // Legacy `rangeText` / `batteryPercentage` (kept for backward
-        // compatibility): prefer EV for vehicles with electric
-        // capability, fall back to gas. Empty-fallback text matches
-        // the old behavior so existing user Shortcuts don't break.
-        let legacyRangeText: String
-        let legacyBatteryPercentage: Double?
-        if bbVehicle.fuelType.hasElectricCapability {
-            legacyRangeText = resolvedEV.text ?? "No EV data"
-            legacyBatteryPercentage = resolvedEV.percent
-        } else {
-            legacyRangeText = resolvedGas.text ?? "No fuel data"
-            legacyBatteryPercentage = resolvedGas.percent
-        }
-        // `presets` is plain (non-wrapped), set in step 1.
-        // `rangeText` / `batteryPercentage` are @Property — defer
-        // their assignment to step 2 below.
         presets = allPresets.filter { preset in preset.vehicleVin == vin }
 
         // STEP 2: now self is fully initialized — safe to assign
         // through `@Property` wrapped setters.
-        rangeText = legacyRangeText
-        batteryPercentage = legacyBatteryPercentage
-        lastUpdated = bbVehicle.lastUpdated
+        rangeText = resolvedGas.text ?? "暂无续航数据"
+        lastUpdated = bbVehicle.isChinaKia ? bbVehicle.syncDate : bbVehicle.lastUpdated
         brand = bbVehicle.account?.brandEnum.displayName
 
-        // Explicit per-fuel-type properties (computed above) —
-        // formatted text + raw numeric value in the user's
-        // preferred unit + percentage.
-        evRange = resolvedEV.text
-        evRangeValue = resolvedEV.value
-        evBatteryPercentage = resolvedEV.percent
         gasRange = resolvedGas.text
         gasRangeValue = resolvedGas.value
-        gasFuelPercentage = resolvedGas.percent
+        gasFuelPercentage = bbVehicle.gasRange?.percentage
         rangeUnit = unit.abbreviation
         if bbVehicle.modelContext != nil, bbVehicle.odometer.length > 0 {
             odometer = bbVehicle.odometer.units.convert(bbVehicle.odometer.length, to: unit).rounded()
         }
 
-        if bbVehicle.fuelType.hasElectricCapability,
-           bbVehicle.modelContext != nil,
-           let evStatus = bbVehicle.evStatus {
-            // EV-only operational state. `chargeSpeed`, `chargeTime`,
-            // and target SOC are only meaningful while plugged in /
-            // charging, so leave them nil otherwise (rather than
-            // zero) — that way Shortcuts conditionals like "if
-            // chargeSpeed is set" do the right thing.
-            isPluggedIn = evStatus.pluggedIn
-            isCharging = evStatus.charging
-            if evStatus.charging {
-                chargeSpeedKilowatts = evStatus.chargeSpeed > 0 ? evStatus.chargeSpeed : nil
-                let minutes = Int(evStatus.chargeTime.components.seconds / 60)
-                chargeTimeRemainingMinutes = minutes > 0 ? minutes : nil
-                if let target = evStatus.currentTargetSOC {
-                    targetStateOfCharge = Int(target)
-                }
-            }
+        switch bbVehicle.lockStatus {
+        case .locked: isLocked = true
+        case .unlocked: isLocked = false
+        case .unknown, nil: isLocked = nil
         }
-
-        // Universal state (applies to all fuel types)
-        if let lockStatus = bbVehicle.lockStatus {
-            isLocked = lockStatus == .locked
-        }
-        if let climate = bbVehicle.climateStatus {
-            isClimateOn = climate.airControlOn
-        }
+        isClimateOn = bbVehicle.reportedAirOn
         if let loc = bbVehicle.location {
             latitude = loc.latitude
             longitude = loc.longitude
@@ -723,6 +614,9 @@ struct VehicleQuery: EntityQuery {
     func entities(
         for identifiers: [UUID],
     ) async throws -> [VehicleEntity] {
+        #if os(iOS)
+        if let shared = WidgetVehicleSummary.read() { return shared.filter { identifiers.contains($0.id) } }
+        #endif
         let presets = try await ClimatePresetEntity.defaultQuery.suggestedEntities()
         return try await MainActor.run {
             let modelContainer = try createSharedModelContainer(enableCloudKit: false)
@@ -739,6 +633,9 @@ struct VehicleQuery: EntityQuery {
     }
 
     func suggestedEntities() async throws -> [VehicleEntity] {
+        #if os(iOS)
+        if let shared = WidgetVehicleSummary.read() { return shared }
+        #endif
         let presets = try await ClimatePresetEntity.defaultQuery.suggestedEntities()
         return try await MainActor.run {
             let modelContainer = try createSharedModelContainer(enableCloudKit: false)
@@ -768,3 +665,123 @@ struct VehicleQuery: EntityQuery {
         try? await suggestedEntities().first
     }
 }
+
+#if os(iOS)
+import Security
+
+// Personal Team builds lack App Groups. Share display data only, never credentials or location.
+struct WidgetVehicleSummary: Codable, Equatable, Sendable {
+    let id: UUID
+    let name, vin, range, background: String
+    let fuel: FuelType
+    let percent: Double?
+    let updated: Date?
+    let locked, climate: Bool?
+
+    let controls: [GarageControl]?
+
+    init(_ vehicle: BBVehicle, controls: [GarageControl]) {
+        self.controls = controls
+        let value = VehicleEntity(from: vehicle, with: AppSettings.liveDistanceUnit(), allPresets: [])
+        id = value.id
+        name = value.displayName
+        vin = value.vin
+        range = value.rangeText
+        background = value.backgroundColorName
+        fuel = value.fuelType
+        percent = value.gasFuelPercentage
+        updated = value.lastUpdated
+        locked = value.isLocked
+        climate = value.isClimateOn
+    }
+
+    var entity: VehicleEntity {
+        var value = VehicleEntity(id: id, displayName: name, vin: vin, fuelType: fuel,
+                                  rangeText: range, gasFuelPercentage: percent,
+                                  timestamp: updated ?? .distantPast, backgroundColorName: background)
+        if let controls, controls.count == 4 { value.homeControls = controls }
+        value.lastUpdated = updated
+        value.isLocked = locked
+        value.isClimateOn = climate
+        value.gasRange = range
+        return value
+    }
+
+    private static var query: [String: Any]? {
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppIdentifiers.appGroup) == nil,
+              let group = Bundle.main.object(forInfoDictionaryKey: "BBWidgetKeychainGroup") as? String,
+              !group.contains("$(") else { return nil }
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrAccessGroup as String: group,
+                kSecAttrService as String: "vehicle-widget.v1", kSecAttrAccount as String: "visible"]
+    }
+
+    // Keep the preference independent of vehicle selection and snapshot updates.
+    private static var themeQuery: [String: Any]? {
+        guard var request = query else { return nil }
+        request[kSecAttrService as String] = "widget-appearance.v1"
+        return request
+    }
+
+    static func readTheme() -> String? {
+        guard var request = themeQuery else {
+            return UserDefaults(suiteName: AppIdentifiers.appGroup)?.string(forKey: "profileAppearance")
+        }
+        request[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func publishTheme(_ mode: String) {
+        writes.async {
+            guard readTheme() != mode else { return }
+            if var request = themeQuery {
+                guard store(Data(mode.utf8), in: &request) else { return }
+            } else {
+                UserDefaults(suiteName: AppIdentifiers.appGroup)?.set(mode, forKey: "profileAppearance")
+            }
+            WidgetCenter.shared.reloadTimelines(ofKind: "BetterBlueWidget")
+        }
+    }
+
+    static func read() -> [VehicleEntity]? {
+        guard var request = query else { return nil }
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return (try? JSONDecoder().decode([Self].self, from: data))?.map(\.entity)
+    }
+
+    private static let writes = DispatchQueue(label: "vehicle-widget.summary", qos: .utility)
+
+    static func publish(_ values: [Self]) {
+        writes.async { write(values) }
+    }
+
+    private static func write(_ values: [Self]) {
+        guard let data = try? JSONEncoder().encode(values) else { return }
+        guard var request = query else {
+            if let shared = UserDefaults(suiteName: AppIdentifiers.appGroup) {
+                shared.set(data, forKey: "vehicle-widget.controls.v1")
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            return
+        }
+        if store(data, in: &request) { WidgetCenter.shared.reloadAllTimelines() }
+    }
+
+    private static func store(_ data: Data, in request: inout [String: Any]) -> Bool {
+        let attributes: [String: Any] = [kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(request as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            request.merge(attributes) { _, new in new }
+            status = SecItemAdd(request as CFDictionary, nil)
+        }
+        if status != errSecSuccess { BBLogger.error(.app, "Widget storage write failed: \(status)") }
+        return status == errSecSuccess
+    }
+}
+#endif

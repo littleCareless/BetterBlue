@@ -350,7 +350,7 @@ private struct W2_MaterialInsteadOfGlass: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.plain)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
                     .contextMenu { SampleMenu() }
                 }
             }

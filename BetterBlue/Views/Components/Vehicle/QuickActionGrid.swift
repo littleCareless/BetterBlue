@@ -55,7 +55,7 @@ struct QuickActionGrid: View {
             Button(action: action.action) {
                 label(action)
             }
-            .buttonStyle(DSButtonPressStyle())
+            .buttonStyle(.plain)
             .disabled(!action.isEnabled || action.isBusy)
         }
     }
@@ -63,27 +63,23 @@ struct QuickActionGrid: View {
     private func label(_ action: QuickAction) -> some View {
         VStack(spacing: DSSpacing.xs) {
             ZStack {
-                Circle()
-                    .fill(action.isActive ? DSColor.accentSoft : DSColor.surfaceElevated)
-                Circle()
-                    .stroke(
-                        action.isActive ? DSColor.accent.opacity(0.5) : DSColor.border,
-                        lineWidth: 1
-                    )
                 if action.isBusy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(action.tint)
+                        .tint(action.isActive ? .white : action.tint)
                 } else {
                     Image(systemName: action.systemImage)
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(
-                            action.isEnabled ? action.tint : DSColor.textTertiary
+                            action.isActive
+                                ? Color.white
+                                : (action.isEnabled ? action.tint : DSColor.textTertiary)
                         )
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
-            .frame(width: 52, height: 52)
+            .frame(width: 56, height: 56)
+            .glassEffect(.regular.tint(action.isActive ? DSColor.accent : nil).interactive(), in: .circle)
 
             Text(action.title)
                 .font(DSTypography.label)

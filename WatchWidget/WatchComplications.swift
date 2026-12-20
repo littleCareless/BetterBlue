@@ -16,9 +16,7 @@ struct WatchComplicationEntry: TimelineEntry {
     let date: Date
     let vehicleName: String?
     let rangeText: String?
-    let batteryPercentage: Double?
-    /// Drives the ring's gap glyph (bolt vs fuel pump).
-    var isElectric: Bool = true
+    let fuelPercentage: Double?
     /// User-selected ring tint; `.automatic` follows the watch face.
     var tint: WatchComplicationColor = .automatic
 
@@ -27,8 +25,7 @@ struct WatchComplicationEntry: TimelineEntry {
     struct Content: Equatable {
         let vehicleName: String?
         let rangeText: String?
-        let batteryPercentage: Double?
-        let isElectric: Bool
+        let fuelPercentage: Double?
         let tint: WatchComplicationColor
     }
 
@@ -36,8 +33,7 @@ struct WatchComplicationEntry: TimelineEntry {
         Content(
             vehicleName: vehicleName,
             rangeText: rangeText,
-            batteryPercentage: batteryPercentage,
-            isElectric: isElectric,
+            fuelPercentage: fuelPercentage,
             tint: tint
         )
     }
@@ -49,7 +45,7 @@ struct WatchComplicationProvider: TimelineProvider {
             date: Date(),
             vehicleName: "Vehicle",
             rangeText: "-- mi",
-            batteryPercentage: 75
+            fuelPercentage: 75
         )
     }
 
@@ -76,7 +72,7 @@ struct WatchComplicationProvider: TimelineProvider {
             return try Self.entry(in: ModelContext(modelContainer))
         } catch {
             BBLogger.error(.app, "WatchComplicationProvider: \(error)")
-            return WatchComplicationEntry(date: Date(), vehicleName: nil, rangeText: nil, batteryPercentage: nil)
+            return WatchComplicationEntry(date: Date(), vehicleName: nil, rangeText: nil, fuelPercentage: nil)
         }
     }
 
@@ -96,7 +92,7 @@ struct WatchComplicationProvider: TimelineProvider {
         let selectedVIN = AppSettings.liveWatchComplicationVIN()
         let vehicle = vehicles.first(where: { $0.vin == selectedVIN }) ?? vehicles.first
         guard let vehicle else {
-            return WatchComplicationEntry(date: Date(), vehicleName: nil, rangeText: nil, batteryPercentage: nil)
+            return WatchComplicationEntry(date: Date(), vehicleName: nil, rangeText: nil, fuelPercentage: nil)
         }
 
         // Live read, same reason as the VIN above: the cached
@@ -105,15 +101,7 @@ struct WatchComplicationProvider: TimelineProvider {
         var rangeText: String?
         var percentage: Double?
 
-        if vehicle.fuelType.hasElectricCapability, let evStatus = vehicle.evStatus {
-            percentage = evStatus.evRange.percentage
-            if evStatus.evRange.range.length > 0 {
-                rangeText = evStatus.evRange.range.units.format(
-                    evStatus.evRange.range.length,
-                    to: distanceUnit
-                )
-            }
-        } else if let gasRange = vehicle.gasRange {
+        if let gasRange = vehicle.gasRange {
             percentage = gasRange.percentage
             if gasRange.range.length > 0 {
                 rangeText = gasRange.range.units.format(
@@ -127,8 +115,7 @@ struct WatchComplicationProvider: TimelineProvider {
             date: Date(),
             vehicleName: vehicle.displayName,
             rangeText: rangeText,
-            batteryPercentage: percentage,
-            isElectric: vehicle.fuelType.hasElectricCapability,
+            fuelPercentage: percentage,
             tint: AppSettings.liveWatchComplicationColor()
         )
     }
@@ -143,8 +130,8 @@ struct VehicleStatusComplication: Widget {
         StaticConfiguration(kind: kind, provider: WatchComplicationProvider()) { entry in
             VehicleStatusComplicationView(entry: entry)
         }
-        .configurationDisplayName("BetterBlue")
-        .description("View vehicle battery and range")
+        .configurationDisplayName("驰弦")
+        .description("查看油量与续航")
         .supportedFamilies([
             .accessoryCircular,
             .accessoryCorner,
@@ -163,6 +150,7 @@ struct WatchRingGauge: View {
     enum Center { case percentage, range }
     let entry: WatchComplicationEntry
     let center: Center
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     /// "203 mi" → ("203", "mi") so the unit renders small under the
     /// number inside the ring; non-splittable text passes through whole.
@@ -174,7 +162,7 @@ struct WatchRingGauge: View {
     }
 
     var body: some View {
-        if let percentage = entry.batteryPercentage {
+        if let percentage = entry.fuelPercentage {
             gauge(percentage)
         } else {
             ZStack {
@@ -212,7 +200,7 @@ struct WatchRingGauge: View {
         .gaugeStyle(.accessoryCircularCapacity)
         .widgetAccentable()
 
-        if let tint = entry.tint.color {
+        if renderingMode == .fullColor, let tint = entry.tint.color {
             base.tint(tint)
         } else {
             base
@@ -237,7 +225,7 @@ struct VehicleStatusComplicationView: View {
                     } else if let name = entry.vehicleName {
                         Text(name)
                     } else {
-                        Text("BetterBlue")
+                        Text("驰弦")
                     }
                 }
         case .accessoryRectangular:
@@ -246,7 +234,7 @@ struct VehicleStatusComplicationView: View {
             HStack(spacing: 10) {
                 WatchRingGauge(entry: entry, center: .percentage)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.vehicleName ?? "BetterBlue")
+                    Text(entry.vehicleName ?? "驰弦")
                         .font(.headline)
                         .lineLimit(1)
                     if let range = entry.rangeText {
@@ -261,10 +249,10 @@ struct VehicleStatusComplicationView: View {
         case .accessoryInline:
             // Range and percentage together, dot-separated — whichever of
             // the two is available ("250 mi · 82%", "82%", …).
-            let percentText = entry.batteryPercentage.map { "\(Int($0.rounded()))%" }
+            let percentText = entry.fuelPercentage.map { "\(Int($0.rounded()))%" }
             let parts = [entry.rangeText, percentText].compactMap(\.self)
             if parts.isEmpty {
-                Label("BetterBlue", systemImage: "car.fill")
+                Label("驰弦", systemImage: "car.fill")
             } else {
                 Label(parts.joined(separator: " · "), systemImage: "car.fill")
             }

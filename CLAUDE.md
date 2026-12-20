@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+@AGENTS.md
+
+For vehicle UI, rendering, device builds and acceptance tests, follow the shared [project entry points](AGENTS.md).
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview

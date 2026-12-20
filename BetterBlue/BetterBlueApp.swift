@@ -6,6 +6,7 @@
 //
 
 import AppIntents
+@preconcurrency import BackgroundTasks
 import BetterBlueKit
 import CloudKit
 import SwiftData
@@ -19,7 +20,27 @@ extension Notification.Name {
 
 @main
 struct BetterBlueApp: App {
+    @Environment(\.scenePhase) private var reservationPhase
+    @AppStorage("profileAppearance") private var appearance = "system"
+    @AppStorage(KiaSplashDefaults.enabledKey) private var splashEnabled = true
+    @State private var showingSplash = BetterBlueApp.shouldShowLaunchSplash()
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+
+    private static func shouldShowLaunchSplash() -> Bool {
+        let args = ProcessInfo.processInfo.arguments
+        let bypassFlags = [
+            "-SkipSplash", "-VehicleDay", "-VehicleNight", "-VehicleHomeBottom",
+            "-VehicleEdgeCheck", "-VehicleImageCheck", "-TestCommandWatcher"
+        ]
+        if args.contains(where: { bypassFlags.contains($0) || $0.hasPrefix("k5-") }) {
+            return false
+        }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: KiaSplashDefaults.enabledKey) == nil {
+            return true
+        }
+        return defaults.bool(forKey: KiaSplashDefaults.enabledKey)
+    }
 
     /// Holds the result of the container init — either the actual
     /// `ModelContainer` (success path) or a `String` describing why
@@ -39,6 +60,7 @@ struct BetterBlueApp: App {
     let containerResult: ContainerResult = {
         // Configure BetterBlueKit to use OSLog via AppLogger
         BBLogger.sink = OSLogSink.shared
+        RemoteControlAuth.publishPreference(UserDefaults.standard.bool(forKey: RemoteControlAuth.key))
 
         // Spin up the CloudKit sync monitor BEFORE creating the
         // container so we catch the initial `setup` event(s) that
@@ -78,9 +100,45 @@ struct BetterBlueApp: App {
         WindowGroup {
             switch containerResult {
             case .ready(let container):
-                MainView()
+                ZStack {
+                    rootView(in: container)
+                    if showingSplash && splashEnabled {
+                        KiaSplashView {
+                            showingSplash = false
+                        }
+                        .zIndex(100)
+                        .transition(.opacity)
+                    }
+                }
+                .tint(DSColor.accent)
+                .modifier(PhoneAppearanceSync(mode: appearance))
+                .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
                     .onAppear { AppContainer.current = container }
+                    .onChange(of: reservationPhase, initial: true) { _, phase in
+                        ReservationAutoCheck.shared.sceneChanged(phase)
+                    }
                     .onAppear { runCommandWatcherSelfTest() }
+                    #if DEBUG
+                    .task {
+                        let arguments = ProcessInfo.processInfo.arguments
+                        let nccwOnly = arguments.contains("k5-nccw-probe")
+                        if arguments.contains("k5-binding-check") {
+                            let context = container.mainContext
+                            let accounts = (try? context.fetch(FetchDescriptor<BBAccount>())) ?? []
+                            let eligible = accounts.filter { $0.brandEnum == .kia && $0.regionEnum == .china }
+                            var result = "EXPECTED_ONE_ACCOUNT"
+                            if eligible.count == 1, let account = eligible.first {
+                                result = await account.bindingCheckResult(context: context)
+                            }
+                            try? Data(result.utf8).write(to: URL.documentsDirectory
+                                .appendingPathComponent("k5-binding-result.txt"), options: .atomic)
+                        } else if arguments.contains("k5-nccw-native-check") {
+                            await runNativeNccwCheck(in: container.mainContext)
+                        } else if nccwOnly || arguments.contains("k5-phase-a-read") {
+                            await runK5HandoffOnLaunch(in: container.mainContext, nccwOnly: nccwOnly)
+                        }
+                    }
+                    #endif
                     .onOpenURL { url in
                         handleDeepLink(url)
                     }
@@ -91,10 +149,204 @@ struct BetterBlueApp: App {
         }
     }
 
+    @ViewBuilder
+    private func rootView(in container: ModelContainer) -> some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("k5-nccw-score-ui") {
+            let vehicles = (try? container.mainContext.fetch(FetchDescriptor<BBVehicle>())) ?? []
+            let eligible = vehicles.filter {
+                !$0.isHidden && $0.account?.brandEnum == .kia && $0.account?.regionEnum == .china
+            }
+            if eligible.count == 1, let vehicle = eligible.first {
+                NavigationStack { SafetyScoreView(vehicle: vehicle) }
+            } else {
+                Text("未找到唯一的起亚中国车辆")
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("k5-cpw-native-check") {
+            let vehicles = (try? container.mainContext.fetch(FetchDescriptor<BBVehicle>())) ?? []
+            let eligible = vehicles.filter {
+                !$0.isHidden && $0.account?.brandEnum == .kia && $0.account?.regionEnum == .china
+            }
+            if eligible.count == 1, let vehicle = eligible.first {
+                NavigationStack { KiaCpwSettingsView(vehicle: vehicle) }
+            } else {
+                Text("未找到唯一的起亚中国车辆")
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("k5-nccw-capture") {
+            let vehicles = (try? container.mainContext.fetch(FetchDescriptor<BBVehicle>())) ?? []
+            let eligible = vehicles.filter {
+                !$0.isHidden && $0.account?.brandEnum == .kia && $0.account?.regionEnum == .china
+            }
+            NccwHandoffCapture(vehicle: eligible.count == 1 ? eligible.first : nil)
+        } else {
+            MainView()
+        }
+        #else
+        MainView()
+        #endif
+    }
+
+    #if DEBUG
+    @MainActor
+    private func runNativeNccwCheck(in context: ModelContext) async {
+        let vehicles = (try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []
+        let eligible = vehicles.filter {
+            !$0.isHidden && $0.account?.brandEnum == .kia && $0.account?.regionEnum == .china
+        }
+        var results: [[String: Any]] = []
+        if eligible.count == 1, let vehicle = eligible.first, let account = vehicle.account {
+            let vin = vehicle.vin
+            func read(_ endpoint: String, run: () async throws -> [String: Any]) async {
+                var row: [String: Any] = ["endpoint": endpoint]
+                do {
+                    let evidence = try await run()
+                    row["status"] = evidence.isEmpty ? "EMPTY_RESULT" : "PASS"
+                    row["evidence"] = evidence
+                } catch let failure as KiaNccwService.Failure {
+                    row["status"] = "FAIL"
+                    row["reason"] = failure.localizedDescription
+                } catch {
+                    row["status"] = "FAIL_TRANSPORT"
+                    row["errorCode"] = (error as NSError).code
+                }
+                results.append(row)
+            }
+            await read("getSafeDrivingPoint") {
+                guard let score = try await account.nccwScore(vin: vin) else { return [:] }
+                let values: [String: Double?] = ["score": score.score, "userPercentile": score.userPercentile,
+                    "vehiclePercentile": score.vehiclePercentile, "driverCount": score.driverCount,
+                    "hours": score.drivingHours, "distanceKm": score.distance]
+                return values.compactMapValues { $0 }.mapValues { $0 as Any }
+            }
+            await read("getSafeDrivingHistory") {
+                let months = try await account.nccwHistory(vin: vin)
+                return months.isEmpty ? [:] : ["months": months.map(\.label), "monthCount": months.count,
+                    "hasDrivingHours": months.contains { $0.hours != nil }]
+            }
+            await read("getDiagnosisResult") {
+                let systems = try await account.nccwDiagnosis(vin: vin)
+                return systems.isEmpty ? [:] : ["systemCount": systems.count,
+                    "normal": systems.filter { $0.stable == true }.count,
+                    "abnormal": systems.filter { $0.stable == false }.count]
+            }
+        } else {
+            results = [["status": "NOT_RUN", "eligibleVehicles": eligible.count]]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: [
+            "capturedAt": ISO8601DateFormatter().string(from: Date()),
+            "host": "nccw.hyundaibluelink.com.cn:8091",
+            "results": results
+        ], options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: URL.documentsDirectory.appendingPathComponent("k5-nccw-native-check.json"), options: .atomic)
+    }
+
+    @MainActor
+    private func runK5HandoffOnLaunch(in context: ModelContext, nccwOnly: Bool) async {
+        let vehicles = (try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []
+        let eligible = vehicles.filter { vehicle in
+            !vehicle.isHidden && vehicle.account?.brandEnum == .kia && vehicle.account?.regionEnum == .china
+        }
+        let rows: [[String: Any]]
+        if eligible.count == 1, let vehicle = eligible.first, let account = vehicle.account {
+            rows = await account.runK5HandoffReads(vin: vehicle.vin, nccwOnly: nccwOnly)
+        } else {
+            rows = [["business": "prerequisites", "status": "NOT_RUN",
+                     "reason": "Expected exactly one visible Kia China vehicle",
+                     "eligibleVehicleCount": eligible.count]]
+        }
+        _ = try? APIDiagnosticsView.writeHandoffReport(rows)
+    }
+    #endif
+
     /// 调试钩子：-TestCommandWatcher
     /// 用一个**已成立**的条件（车门已上锁）验证「轮询 → 状态确认 → 本地通知」链路，
     /// 不发送任何车辆命令。
     private func runCommandWatcherSelfTest() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-TestReservationReceipt"), let context = deepLinkContext {
+            let cars = ((try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []).filter { !$0.isHidden && $0.isChinaKia }
+            guard cars.count == 1, let car = cars.first, let account = car.account else { return }
+            Task { @MainActor in
+                let center = UNUserNotificationCenter.current()
+                let future = KiaReservationReceipt(scheduled: .now.addingTimeInterval(600), minutes: 5, submission: nil)
+                let ids = ReservationNotice.identifiers(future)
+                _ = await ReservationNotice.schedule(future, test: true)
+                let pending = await center.pendingNotificationRequests().filter { ids.contains($0.identifier) }.count
+                ReservationNotice.remove(future)
+                let removed = await center.pendingNotificationRequests().allSatisfy { !ids.contains($0.identifier) }
+                let soon = KiaReservationReceipt(scheduled: .now.addingTimeInterval(5), minutes: 5, submission: nil)
+                _ = await ReservationNotice.schedule(soon, test: true)
+                let schedule: String
+                do {
+                    let saved = try await account.fetchChinaEngineReservation(vin: car.vin, modelContext: context)
+                    schedule = saved == nil ? "NO_DATA" : "PRESENT"
+                } catch { schedule = "ERROR" }
+                let receipt = car.offlinePages.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value
+                let result = try? await account.checkReservationReceipt(receipt, car: car, context: context)
+                try? await Task.sleep(for: .seconds(7))
+                let delivered = await center.deliveredNotifications().contains {
+                    ReservationNotice.identifiers(soon).contains($0.request.identifier)
+                }
+                let report: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date()),
+                    "scheduled": pending, "removed": removed, "delivered": delivered,
+                    "reservation": schedule, "records": result?.rawValue ?? "ERROR"]
+                try? JSONSerialization.data(withJSONObject: report).write(to:
+                    URL.documentsDirectory.appendingPathComponent("reservation-receipt.json"), options: .atomic)
+            }
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-TestBackgroundReceipt"), let context = deepLinkContext {
+            let cars = ((try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []).filter { !$0.isHidden && $0.isChinaKia }
+            guard cars.count == 1, let car = cars.first, let account = car.account else { return }
+            _ = ReceiptExecution.run(car.regId) {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                let background = UIApplication.shared.applicationState == .background
+                let access = await account.checkReceiptAccess(vin: car.vin, context: context)
+                guard !Task.isCancelled else { return }
+                let center = UNUserNotificationCenter.current()
+                let id = UUID().uuidString
+                let content = UNMutableNotificationContent()
+                content.title = "后台通知自检"
+                content.body = "仅测试回执查询与通知，未启动车辆"
+                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                try? await Task.sleep(for: .seconds(2))
+                let delivered = await center.deliveredNotifications().contains { $0.request.identifier == id }
+                let report: [String: Any] = ["records": access, "background": background,
+                    "stillBackground": UIApplication.shared.applicationState == .background,
+                    "delivered": delivered, "time": ISO8601DateFormatter().string(from: Date())]
+                try? JSONSerialization.data(withJSONObject: report).write(to:
+                    URL.documentsDirectory.appendingPathComponent("kia-background.json"), options: .atomic)
+            }
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-TestKiaNotice") {
+            Task { @MainActor in
+                let center = UNUserNotificationCenter.current()
+                let id = UUID().uuidString
+                let content = UNMutableNotificationContent()
+                content.title = "远程启动通知自检"
+                content.body = "仅测试本机通知，未发送车辆指令"
+                let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+                try? await center.add(request)
+                try? await Task.sleep(for: .seconds(5))
+                let delivered = await center.deliveredNotifications().contains { $0.request.identifier == id }
+                let settings = await center.notificationSettings()
+                var access = "NOT_RUN"
+                if let context = deepLinkContext {
+                    let cars = ((try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []).filter { !$0.isHidden && $0.isChinaKia }
+                    if cars.count == 1, let car = cars.first, let account = car.account {
+                        access = await account.checkReceiptAccess(vin: car.vin, context: context)
+                    }
+                }
+                let report: [String: Any] = ["records": access, "time": ISO8601DateFormatter().string(from: Date()),
+                    "localDelivered": delivered, "permission": settings.authorizationStatus.rawValue,
+                    "remoteRegistered": UIApplication.shared.isRegisteredForRemoteNotifications]
+                try? JSONSerialization.data(withJSONObject: report).write(to:
+                    URL.documentsDirectory.appendingPathComponent("kia-notice-test.json"), options: .atomic)
+            }
+            return
+        }
+        #endif
         guard ProcessInfo.processInfo.arguments.contains("-TestCommandWatcher") else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
@@ -121,7 +373,11 @@ struct BetterBlueApp: App {
     }
 
     private func handleDeepLink(_ url: URL) {
-        BBLogger.info(.app, "[SVI] handleDeepLink \(url.absoluteString)")
+        if let profile = ChinaBrandProfile.matching(url) {
+            // Viewer links only open the app. Never trust external query parameters as commands.
+            BBLogger.info(.app, "Opened \(profile.displayName) viewer")
+            return
+        }
         guard url.scheme == "betterblue" else { return }
 
         let pathComponents = url.pathComponents.dropFirst() // Drop the leading "/"
@@ -132,6 +388,8 @@ struct BetterBlueApp: App {
             NotificationCenter.default.post(
                 name: .selectVehicle,
                 object: vin,
+                userInfo: ["control": URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "control" })?.value ?? ""],
             )
         } else if url.host == "startClimate",
                   let vin = pathComponents.first {
@@ -142,10 +400,6 @@ struct BetterBlueApp: App {
             let presetIcon = queryItems?.first(where: { $0.name == "presetIcon" })?.value
 
             handleStartClimate(vin: vin, presetId: presetId, presetName: presetName, presetIcon: presetIcon)
-        } else if url.host == "startCharge",
-                  let vin = pathComponents.first {
-            // Handle charge start from Control Center
-            handleStartCharge(vin: vin)
         }
     }
 
@@ -211,58 +465,12 @@ struct BetterBlueApp: App {
                     // 命令已被接受，只是车机还没回报：不能当失败
                     CommandNotification.pending(
                         "空调命令已发送",
-                        "车辆暂未回报状态，可打开 App 下拉刷新确认",
+                        "车辆暂未回报状态，请稍后手动刷新车况",
                         vin: vin
                     )
                 } else {
                     CommandNotification.failure(
                         "启动空调失败",
-                        error.localizedDescription,
-                        vin: vin
-                    )
-                }
-            }
-        }
-    }
-
-    private func handleStartCharge(vin: String) {
-        Task { @MainActor in
-            do {
-                guard let context = deepLinkContext else { return }
-
-                var descriptor = FetchDescriptor<BBVehicle>(predicate: #Predicate { $0.vin == vin })
-                descriptor.fetchLimit = 1
-
-                guard let vehicle = try? context.fetch(descriptor).first,
-                      let account = vehicle.account else {
-                    AppLogger.app.error("DeepLink: Vehicle not found for startCharge: \(vin)")
-                    CommandNotification.failure("开始充电失败", "找不到车辆（VIN \(vin)）", vin: vin)
-                    return
-                }
-
-                AppLogger.app.info("DeepLink: Starting charge for \(vehicle.displayName)")
-                try await account.startCharge(vehicle, modelContext: context)
-                AppLogger.app.info("DeepLink: charge command accepted for \(vehicle.displayName)")
-                CommandCompletionWatcher.watch(
-                    vehicle: vehicle,
-                    modelContext: context,
-                    expected: { $0.evStatus?.charging == true },
-                    successTitle: "已开始充电",
-                    successBody: vehicle.displayName,
-                    timeoutBody: "命令已发送，但车辆暂未回报充电状态"
-                )
-            } catch {
-                AppLogger.app.error("DeepLink: Failed to start charge: \(error)")
-                if let apiError = error as? APIError,
-                   apiError.errorType == .statusVerificationTimeout {
-                    CommandNotification.pending(
-                        "充电命令已发送",
-                        "车辆暂未回报状态，可打开 App 下拉刷新确认",
-                        vin: vin
-                    )
-                } else {
-                    CommandNotification.failure(
-                        "开始充电失败",
                         error.localizedDescription,
                         vin: vin
                     )
@@ -279,15 +487,34 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        ReservationAutoCheck.shared.register()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showCommandRejection(_:)), name: .kiaCommandRejected, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showTransmission(_:)), name: .kiaCommandSent, object: nil
+        )
+        ReceiptExecution.run = { registration, operation in
+            let window = BackgroundTask(name: "BetterBlue.startReceipt")
+            let task = Task { @MainActor in
+                defer { window.end() }
+                guard !Task.isCancelled else { return }
+                await KiaVehicleHTTP.$receiptRegistration.withValue(window.isActive ? registration : nil) {
+                    await operation()
+                }
+            }
+            window.onExpiration = { task.cancel() }
+            return task
+        }
+        ReceiptExecution.notify = { [weak self] title, result in await self?.commandResult(title, result) }
         UNUserNotificationCenter.current().delegate = self
         SystemDiagnostics.shared.start()
         SyncBackgroundGuard.shared.start()
-        // Push-to-start tokens let the backend start a charging card while
-        // the app isn't running (the nightly charge check).
-        LiveActivityManager.shared.startObservingPushToStartTokens()
 
         // Request notification permissions and register for remote notifications
         Task {
+            // 调试启动参数：-SkipNotificationPrompt 跳过通知授权弹窗（用于 UI 自动化验证）
+            guard !ProcessInfo.processInfo.arguments.contains("-SkipNotificationPrompt") else { return }
             let notificationCenter = UNUserNotificationCenter.current()
             let granted = try? await notificationCenter.requestAuthorization(options: [.alert, .sound, .badge])
             AppLogger.push.info("AppDelegate: Notification permissions granted: \(granted ?? false)")
@@ -301,23 +528,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let tokenString = deviceToken.map { String(format: "%02x", $0) }.joined()
-        AppLogger.push.info("Received device token: \(tokenString.prefix(20), privacy: .public)...")
+        AppLogger.push.info("APNs device token received")
         LiveActivityManager.shared.setDeviceToken(tokenString)
 
-        // 中国区推送：服务端推送通道分两套 appId，
-        // iOS 必须用 appIdSDKAlt + pushType=APNS 才能登记成功。
-        Task { @MainActor in
-            guard let container = AppContainer.current else { return }
-            let context = container.mainContext
-            guard let accounts = try? context.fetch(FetchDescriptor<BBAccount>()) else { return }
-            // 用 chinaAPI 是否存在判定中国区账号（region 字符串不参与网络路由）
-            for account in accounts where account.chinaAPI != nil {
-                await account.registerChinaAPNs(token: tokenString)
-            }
-        }
+        // Kia registration is explicit in 提醒设置. Receiving an Apple token never contacts a vehicle.
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        #if DEBUG
+        print("APNs registration failed", (error as NSError).domain, (error as NSError).code, error.localizedDescription)
+        #endif
         AppLogger.push.error("Failed to register for remote notifications: \(error)")
     }
 
@@ -327,7 +547,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        AppLogger.push.info("Received remote notification: \(userInfo, privacy: .public)")
+        AppLogger.push.info("Received remote notification")
         // Taken here, synchronously, where background time is still
         // guaranteed. Pushes are when the app runs in the background, and
         // CloudKit writes to the App Group store for a while after each
@@ -346,14 +566,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 completionHandler(.newData)
                 backgroundTask.end()
             }
-        } else if userInfo["nightlyChargeCheck"] != nil {
-            AppLogger.push.info("Processing nightly charge check push")
-            Task {
-                await LiveActivityManager.shared.handleNightlyCheckPush()
-                await CloudKitSyncMonitor.shared.waitUntilIdle(deadline: deadline)
-                completionHandler(.newData)
-                backgroundTask.end()
-            }
         } else if CKNotification(fromRemoteNotificationDictionary: userInfo) != nil {
             // A change from another device: Core Data imports it, though
             // not at once — stay awake until it has.
@@ -363,11 +575,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 backgroundTask.end()
             }
         } else if let kia = KiaPushPayload(userInfo) {
-            // 中国区车辆事件推送（启动完成 / 充电 / 防盗等）。
-            // 服务端发 APNs alert 时系统会自动展示；这里补一次显式通知，
-            // 覆盖"App 在前台/被静默唤醒但无 alert"的情况。
-            AppLogger.push.info("Kia push: title=\(kia.title ?? "-") body=\(kia.body ?? "-") action=\(kia.action ?? "-")")
-            if kia.title != nil || kia.body != nil {
+            // Visible APNs alerts already use the system presentation path.
+            if !kia.hasAlert, kia.title != nil || kia.body != nil {
+                if UIApplication.shared.applicationState == .active, Self.presentResult(kia) {
+                    completionHandler(.newData)
+                    backgroundTask.end()
+                    return
+                }
                 CommandNotification.post(
                     title: kia.title ?? "车辆通知",
                     body: kia.body ?? "",
@@ -383,12 +597,98 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     // Allow notifications to show when app is in foreground
+    private static func presentResult(_ payload: KiaPushPayload) -> Bool {
+        guard payload.action == "roa", payload.title != nil || payload.body != nil else { return false }
+        return presentAlert(title: payload.title ?? "远程操作结果", message: payload.body)
+    }
+
+    @objc private func showCommandRejection(_ notification: Notification) {
+        guard let error = notification.object as? APIError else { return }
+        _ = Self.presentAlert(title: error.isKiaBatteryProtection ? "电池放电保护" : "远程控制", message: error.message)
+    }
+
+    private weak var transmissionToast: UIView?
+
+    private func commandResult(_ title: String, _ result: String) async {
+        let message: String
+        switch result {
+        case "SUCCESS": message = "服务端记录显示「\(title)」成功"
+        case "FAIL": message = "服务端记录显示「\(title)」失败"
+        case "TIMEOUT": message = "未及时收到「\(title)」结果，请核对车辆状态"
+        default: message = "无法查询「\(title)」结果，请核对车辆状态"
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "远程控制结果"
+        content.body = message
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "start-" + UUID().uuidString, content: content, trigger: nil)
+        do { try await UNUserNotificationCenter.current().add(request) }
+        catch { AppLogger.push.error("无法提交启动结果通知") }
+        showTransmission(Notification(name: .kiaCommandSent, object: message))
+    }
+
+    @objc private func showTransmission(_ notification: Notification) {
+        guard let message = notification.object as? String,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })?.keyWindow else { return }
+        transmissionToast?.removeFromSuperview()
+        let toast = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        let label = UILabel()
+        label.text = message
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        toast.isUserInteractionEnabled = false
+        toast.layer.cornerRadius = 18
+        toast.clipsToBounds = true
+        window.addSubview(toast)
+        toast.contentView.addSubview(label)
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            toast.centerXAnchor.constraint(equalTo: window.centerXAnchor),
+            toast.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 12),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: window.widthAnchor, constant: -32),
+            label.leadingAnchor.constraint(equalTo: toast.contentView.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: toast.contentView.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: toast.contentView.topAnchor, constant: 12),
+            label.bottomAnchor.constraint(equalTo: toast.contentView.bottomAnchor, constant: -12)
+        ])
+        transmissionToast = toast
+        UIAccessibility.post(notification: .announcement, argument: message)
+        UIView.animate(withDuration: 0.25, delay: 3, options: []) {
+            toast.alpha = 0
+        } completion: { _ in toast.removeFromSuperview() }
+    }
+
+    private static func presentAlert(title: String, message: String?) -> Bool {
+        guard
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+              var host = scene.keyWindow?.rootViewController else { return false }
+        while let presented = host.presentedViewController { host = presented }
+        guard !(host is UIAlertController), !host.isBeingDismissed, host.viewIfLoaded?.window != nil else { return false }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        host.present(alert, animated: true)
+        return true
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound, .badge])
+        let request = notification.request
+        guard request.trigger is UNPushNotificationTrigger,
+              let payload = KiaPushPayload(request.content.userInfo), payload.action == "roa" else {
+            completionHandler([.banner, .sound, .badge])
+            return
+        }
+        Task { @MainActor in
+            completionHandler(Self.presentResult(payload) ? [] : [.banner, .sound, .badge])
+        }
     }
 
     nonisolated func userNotificationCenter(
@@ -396,6 +696,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let request = response.notification.request
+        if !(request.trigger is UNPushNotificationTrigger), request.identifier.hasPrefix("reservation-") {
+            UserDefaults.standard.set(request.identifier, forKey: "pendingReservationNotification")
+            completionHandler()
+            return
+        }
         // Handle notification tap - navigate to vehicle if VIN provided.
         // Project the Sendable bits out before crossing the actor
         // boundary — `UNNotificationResponse` itself isn't Sendable.
@@ -415,6 +721,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 /// which iOS requires to happen right away. Safe to end more than once.
 @MainActor
 final class BackgroundTask {
+    var onExpiration: (@MainActor () -> Void)?
     private var identifier: UIBackgroundTaskIdentifier = .invalid
 
     /// False once ended, expired, or if iOS refused the task.
@@ -422,11 +729,15 @@ final class BackgroundTask {
 
     init(name: String) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+            MainActor.assumeIsolated {
+                self?.onExpiration?()
+                self?.end()
+            }
         }
     }
 
     func end() {
+        onExpiration = nil
         guard identifier != .invalid else { return }
         UIApplication.shared.endBackgroundTask(identifier)
         identifier = .invalid
@@ -496,7 +807,7 @@ struct ContainerFailureView: View {
             Text("无法加载数据")
                 .font(.title2)
                 .fontWeight(.semibold)
-            Text("BetterBlue couldn't open its local data store. This usually clears up after signing back into iCloud or restarting the device.")
+            Text("驰弦无法打开本机数据，请尝试重新登录 iCloud 或重启设备。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -522,7 +833,7 @@ struct ContainerFailureView: View {
                 Text("退出")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
         }
         .padding(24)
     }
@@ -609,6 +920,9 @@ enum CommandCompletionWatcher {
         timeoutSeconds: Int = 180
     ) {
         let vin = vehicle.vin
+        if vehicle.isChinaKia {
+            return
+        }
         guard running[vin] == nil else {
             BBLogger.info(.app, "CommandCompletionWatcher: already watching \(vin.prefix(8))")
             return
@@ -622,12 +936,11 @@ enum CommandCompletionWatcher {
             let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
             while Date() < deadline {
                 if Task.isCancelled { return }
-                guard vehicle.isLive, let account = vehicle.account else { return }
+                guard vehicle.isLive, vehicle.account != nil else { return }
 
-                if let status = try? await account.fetchVehicleStatus(
-                    for: vehicle, modelContext: modelContext, cached: false
+                if let status = try? await VehicleRefreshCoordinator.shared.refresh(
+                    vehicle, context: modelContext, reason: .remoteCommandCompleted
                 ) {
-                    vehicle.updateStatus(with: status)
                     if expected(status) {
                         BBLogger.info(.app, "CommandCompletionWatcher: confirmed \(vin.prefix(8))")
                         CommandNotification.success(successTitle, successBody, vin: vin)
@@ -656,7 +969,8 @@ enum CommandCompletionWatcher {
 //   data.message.notification{ title, body, icon }
 // APNs 版本可能直接放在 aps.alert 或顶层，三种形态都兼容。
 
-struct KiaPushPayload {
+struct KiaPushPayload: Sendable {
+    let hasAlert: Bool
     let title: String?
     let body: String?
     let action: String?
@@ -667,9 +981,16 @@ struct KiaPushPayload {
             return s
         }
 
-        var title = str(userInfo["title"])
-        var body = str(userInfo["body"])
-        var action = str(userInfo["action"])
+        let data = userInfo["data"] as? [String: Any]
+        let message = data?["message"] as? [String: Any]
+        let details = message?["data"] as? [String: Any]
+        func field(_ key: String) -> String? {
+            str(userInfo[key]) ?? str(data?[key]) ?? str(message?[key]) ?? str(details?[key])
+        }
+        var title = field("push_title") ?? str(userInfo["title"])
+        var body = field("push_content") ?? str(userInfo["body"])
+        var action = field("push_action") ?? str(userInfo["action"])
+        hasAlert = (userInfo["aps"] as? [String: Any])?["alert"] != nil
 
         if let aps = userInfo["aps"] as? [String: Any] {
             if let alert = aps["alert"] as? [String: Any] {
@@ -694,5 +1015,126 @@ struct KiaPushPayload {
         self.title = title
         self.body = body
         self.action = action
+    }
+}
+
+/// A local notification does not wake the app. Foreground execution, an
+/// opportunistic system refresh and the next activation all use the same ledger.
+@MainActor
+final class ReservationAutoCheck {
+    static let shared = ReservationAutoCheck()
+    static let changed = Notification.Name("ReservationExecutionChanged")
+    private let identifier = (Bundle.main.bundleIdentifier ?? "BetterBlue") + ".reservation-receipt"
+    private var timer: Task<Void, Never>?
+    private var active = false
+    private var running = Set<UUID>()
+    // Avoid a zero-delay retry loop if persistence fails or a snapshot is stale.
+    private var attemptedSlot: [UUID: Date] = [:]
+    private var requested: Date?
+    private var registered = false
+
+    func register() {
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+            let ticket = RefreshTicket(task)
+            let work = Task { @MainActor in
+                let coordinator = ReservationAutoCheck.shared
+                coordinator.requested = nil
+                await coordinator.runDue()
+                ticket.finish(success: !Task.isCancelled)
+            }
+            task.expirationHandler = { work.cancel() }
+        }
+    }
+
+    // BGTask is handed to the main actor once. Only this task completes it.
+    private final class RefreshTicket: @unchecked Sendable {
+        let task: BGTask
+        init(_ task: BGTask) { self.task = task }
+        func finish(success: Bool) { task.setTaskCompleted(success: success) }
+    }
+
+    func sceneChanged(_ phase: ScenePhase) {
+        active = phase == .active
+        if active { reschedule() }
+        else if phase == .background { timer?.cancel(); timer = nil }
+    }
+
+    private func jobs() -> [(BBVehicle, KiaReservationReceipt, Date)] {
+        guard let context = appModelContainer?.mainContext,
+              let cars = try? context.fetch(FetchDescriptor<BBVehicle>()) else { return [] }
+        return cars.compactMap { car in
+            guard car.isLive, car.account != nil, car.isChinaKia, !car.isHidden,
+                  let receipt = car.offlinePages.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value,
+                  !running.contains(receipt.version), let next = receipt.nextCheck(now: .now),
+                  attemptedSlot[receipt.version] != next else { return nil }
+            return (car, receipt, next)
+        }
+    }
+
+    func reschedule() {
+        timer?.cancel()
+        timer = nil
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        let next = jobs().map { $0.2 }.min()
+        if registered, requested != next {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+            requested = nil
+            if let next {
+                let request = BGAppRefreshTaskRequest(identifier: identifier)
+                request.earliestBeginDate = next
+                do {
+                    try BGTaskScheduler.shared.submit(request)
+                    requested = next
+                } catch {
+                    AppLogger.push.info("系统未安排预约回执后台刷新，返回应用后补查")
+                }
+            }
+        }
+        guard active, let next else { return }
+        timer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) }
+            catch { return }
+            guard let self, self.active, !Task.isCancelled else { return }
+            self.timer = nil
+            await self.runDue()
+        }
+    }
+
+    private func runDue() async {
+        defer { reschedule() }
+        guard let context = appModelContainer?.mainContext else { return }
+        for (car, saved, time) in jobs() where time <= Date.now {
+            guard !Task.isCancelled, let account = car.account, !running.contains(saved.version) else { continue }
+            let cache = car.offlinePages
+            guard var current = cache.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value,
+                  current.version == saved.version, let due = current.nextCheck(now: .now), due <= Date.now else { continue }
+            attemptedSlot[saved.version] = due
+            running.insert(saved.version)
+            defer { running.remove(saved.version) }
+            let registration = car.regId
+            let previous = current.checked
+            let result = try? await KiaVehicleHTTP.$receiptRegistration.withValue(registration) {
+                try await account.checkReservationReceipt(current, car: car, context: context)
+            }
+            guard !Task.isCancelled, car.isLive, car.account === account, car.regId == registration,
+                  let latest = cache.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value,
+                  latest.version == saved.version, latest.checked == previous,
+                  latest.nextCheck(now: .now) != nil else { continue }
+            current = latest
+            current.lastAutomaticAttempt = Date.now
+            current.automaticFailure = result == nil
+            if let result { current.observe(result) }
+            guard cache.save(current, as: ReservationNotice.key) else { continue }
+            NotificationCenter.default.post(name: Self.changed, object: nil)
+            if current.nextCheck(now: .now) == nil {
+                let content = UNMutableNotificationContent()
+                content.title = "预约启动回执"
+                content.body = result?.message ?? "未能查询执行记录，请打开应用核查"
+                content.sound = .default
+                let id = ReservationNotice.identifiers(current)[2]
+                try? await UNUserNotificationCenter.current().add(
+                    UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            }
+        }
     }
 }

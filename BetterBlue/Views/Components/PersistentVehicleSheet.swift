@@ -16,8 +16,6 @@
 //      sheet machinery in the loop at all).
 //
 //  Section order, carried over from the card UI this replaced so
-//  muscle memory survives: header (name + refresh) → EV range →
-//  charging → gas range → lock → climate → action tiles → details.
 //
 
 import BetterBlueKit
@@ -28,13 +26,13 @@ import WidgetKit
 
 /// Detent for the persistent vehicle sheet. Two snap heights —
 /// shared by both `PersistentVehicleSheet` (which uses it to size
-/// its chrome) and `VehicleSheetPager` (which owns the @State so
+/// its chrome) and `VehicleHomeContainer` (which owns the @State so
 /// all cards animate together as the user pages between vehicles).
 enum SheetDetent { case collapsed, expanded }
 
 /// One self-contained vehicle card. Owns its own glass chrome,
 /// drag handle, asymmetric concentric corners, and the actions it
-/// hosts. The parent `VehicleSheetPager` just lays a row of these
+/// hosts. The parent `VehicleHomeContainer` just lays a row of these
 /// in a paging ScrollView — each card is a complete visual unit,
 /// so swiping between them slides whole cards rather than swapping
 /// content inside a shared frame.
@@ -47,9 +45,10 @@ struct PersistentVehicleSheet: View {
     /// than one vehicle. All cards render the same indicator
     /// because they all see the same `selectedIndex`.
     let selectedIndex: Int
+    let onSelectVehicle: (Int) -> Void
     @Binding var detent: SheetDetent
     /// Height of the glass chrome — computed by the parent
-    /// `VehicleSheetPager` (see `cardLayout(for:geo:)`) and passed
+    /// `VehicleHomeContainer` (see `cardLayout(for:geo:)`) and passed
     /// down. The card has no GeometryReader of its own; the pager
     /// handles sizing so it can constrain its outer ScrollView frame
     /// and let map taps pass through above the card.
@@ -87,7 +86,7 @@ struct PersistentVehicleSheet: View {
     let expansionProgress: CGFloat
     /// True when the card is a column on the leading side of a wider
     /// window rather than spanning it (see
-    /// `VehicleSheetPager.maxSheetWidth`). A card that spans the
+    /// `VehicleHomeContainer.maxSheetWidth`). A card that spans the
     /// window is shaped like a system sheet; a column keeps corners of
     /// its own — see `cardShape`.
     let isColumn: Bool
@@ -99,6 +98,7 @@ struct PersistentVehicleSheet: View {
     /// strip). The pager lays the cards out through it, so the content
     /// pads its own tail by this much to end clear of the indicator.
     let bottomSafeAreaInset: CGFloat
+    let systemBottomInset: CGFloat
     /// 顶部安全区（状态栏）。整页卡片会一直铺到窗口顶端，页面内容
     /// 用这段高度把自己让开。
     let topSafeAreaInset: CGFloat
@@ -108,7 +108,7 @@ struct PersistentVehicleSheet: View {
     /// redraw of its own on top of the pager's.
     let scrollOffsets: SheetScrollOffsets
     /// The room over the expanded card for its top edge to rise into as
-    /// it bounces there (see `VehicleSheetPager.cardLayout(for:geo:)`).
+    /// it bounces there (see `VehicleHomeContainer.cardLayout(for:geo:)`).
     let bounceRoom: CGFloat
     /// True when the expanded card holds all of its content, so that the
     /// scroll ends at the expanded detent with nothing left to scroll.
@@ -131,25 +131,36 @@ struct PersistentVehicleSheet: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.vehicleUnityEnabled) private var unityEnabled
+    @Environment(\.vehicleUnityPresenting) private var unityPresenting
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var appSettings = AppSettings.shared
+    private let weatherManager = WeatherManager.shared
+    @State private var weatherExpanded = false
     @Query private var allClimatePresets: [ClimatePreset]
-
-    // Refresh state
-    @State private var isRefreshing = false
-    @State private var showRefreshSuccess = false
 
     // Per-action in-progress flags so each circular button can spin
     // independently of the others (locking the vehicle shouldn't stall
     // the climate button's UI).
+    private struct QuickCommandNotice: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
+    @State private var runningQuickCommandID: String?
+    @State private var quickCommandNotice: QuickCommandNotice?
     @State private var isLockBusy = false
     @State private var isClimateBusy = false
-    @State private var isChargingBusy = false
+    @State private var keyPromptPresented = false
+    @State private var managingScenes = false
+    @State private var fuelPresented = false
+    @State private var stations = NearbyFuelStations()
     // Live status text from each in-flight action — replaces the
     // section's idle subtitle so the user sees real progress (e.g.
     // "Locking...", "Waiting for vehicle...", "Charge started").
     // Fed by `waitForStatusChange`'s statusMessageUpdater closure.
     @State private var lockStatusText: String?
-    @State private var chargingStatusText: String?
     @State private var climateStatusText: String?
     /// 引擎/空调命令的结果反馈（成功、待确认、失败都给出明确文案）
     @State private var engineFeedback: String?
@@ -158,13 +169,17 @@ struct PersistentVehicleSheet: View {
     // Error state — single banner above the sections, taps to
     // ErrorDetailsSheet for the structured view OR (when the
     // underlying error is `.requiresMFA`) the MFA verify flow.
-    // 俯视控制台：顶部继续下拉进入，收起按钮或上滑车模退出。
-    @State private var showsTopConsole = false
-    /// 宫格八个坑位（按 VIN 持久化）。
+    @State private var consoleAnimation = SheetFlightDriver()
+    @State private var consoleDrag: CGFloat?
+    @State private var measuredHeaderHeight: CGFloat = 0
+    @State private var heroCameraFraming = VehicleCameraFraming.home
+    @State private var isEditingQuickSlots = false
+    /// 九个车控按 VIN 持久化；前四项同时构成首页首排。
     @State private var quickSlots: [String] = []
     /// 下拉进度 0…1，驱动车模侧视 → 俯视的变身。
     @State private var heroPull: CGFloat = 0
 
+    @State private var needsPIN = false
     @State private var errorMessage: AttributedString?
     @State private var lastActionError: ActionError?
     /// Typed APIError captured alongside `lastActionError` so the
@@ -192,8 +207,6 @@ struct PersistentVehicleSheet: View {
     /// uniform. The live gap is `edgeInset`, which starts here and
     /// closes as the card expands.
     private let outerInset: CGFloat = 0
-    /// Clear space between the error card and the main card below it.
-    private let errorCardGap: CGFloat = 16
     /// Floor for the card's concentric corners. Their real radius comes
     /// from `ConcentricRectangle`: SwiftUI derives it from the
     /// enclosing container's corner — the device display when the app
@@ -220,22 +233,59 @@ struct PersistentVehicleSheet: View {
 
     @ViewBuilder
     private var cardContent: some View {
-        // Page: optional error card above + main card. Both share
-        // the same glass-with-ZStack-mask treatment so they look
-        // like sibling cards. Error overhead is measured on the
-        // error card itself (in `errorCardView`) so the page
-        // height doesn't cascade with `cardHeight` during drags.
-        VStack(spacing: 0) {
-            if let errorMessage {
-                errorCardView(errorMessage)
+        mainCardBody
+            .overlay(alignment: .top) {
+                if let errorMessage {
+                    HStack(spacing: 4) {
+                        errorCardView(errorMessage)
+                        Button {
+                            self.errorMessage = nil
+                            lastActionError = nil
+                            lastAPIError = nil
+                        } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityLabel("关闭错误提示")
+                    }
+                    .padding(.horizontal, SheetLayout.margin)
+                    .padding(.top, max(measuredHeaderHeight, topSafeAreaInset + 60) + 6)
+                }
             }
-            mainCardBody
-        }
+            // The header also has a hidden measurement copy. Only the outer
+            // card owns the panel so it cannot present from that hidden copy.
+            .overlay(alignment: .topLeading) {
+                if weatherExpanded {
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { weatherExpanded = false }
+                        weatherPanel
+                    }
+                    .padding(.horizontal, SheetLayout.margin)
+                    .padding(.top, max(measuredHeaderHeight, topSafeAreaInset + 60) + 6)
+                }
+            }
+            .onDisappear { weatherExpanded = false }
+            #if DEBUG
+            .task {
+                if ProcessInfo.processInfo.arguments.contains("-CheckClimateScenes") {
+                    managingScenes = true
+                }
+                if ProcessInfo.processInfo.arguments.contains("-CheckWeatherPanel") {
+                    weatherExpanded = true
+                }
+            }
+            #endif
         // No card-wide DragGesture — the *vertical* swipe-anywhere
         // behavior belongs to the inner vertical ScrollView in
         // `mainCardBody`, which doesn't conflict with the parent
         // horizontal pager because the gestures are perpendicular.
         .ignoresSafeArea(.keyboard)
+        .preference(key: ConsoleProgressKey.self, value: heroPull)
+        .chinaPINPrompt($needsPIN, vehicle: bbVehicle)
+        .alert(item: $quickCommandNotice) { notice in
+            Alert(title: Text(notice.title), message: Text(notice.message),
+                  dismissButton: .default(Text("好")))
+        }
         // MFA `.mfaFlow(state:)` modifier is attached at MainView
         // (not here) so the sheet survives MainView's `scenePhase
         // != .active` view-tree swap.
@@ -248,10 +298,25 @@ struct PersistentVehicleSheet: View {
             quickSlots = QuickCommandSlots.load(vin: bbVehicle.vin)
             // 调试：-TopConsole 直接进入俯视控制台，便于静态检查。
             if ProcessInfo.processInfo.arguments.contains("-TopConsole") {
-                showsTopConsole = true
+                heroPull = 1
             }
-            await refreshStatus()
         }
+        #if DEBUG
+        .task(id: unityPresenting) {
+            guard ProcessInfo.processInfo.arguments.contains("-VehicleRenderMetrics"),
+                  !unityEnabled || unityPresenting else { return }
+            let duration: TimeInterval = ProcessInfo.processInfo.arguments.contains("-SlowSweep") ? 24 : 3
+            NSLog("[Vehicle Sweep] begin")
+            // Repeatable render workload using the same camera and layout
+            // code as a drag, with no vehicle commands or simulated touches.
+            consoleAnimation.run(for: duration, takingOver: false) { elapsed in
+                heroPull = 0.5 - 0.5 * cos(2 * .pi * CGFloat(elapsed / duration))
+            } completion: {
+                NSLog("[Vehicle Sweep] end")
+                heroPull = 0
+            }
+        }
+        #endif
     }
 
     /// Main glass card body. Single, linear pipeline so the glass +
@@ -300,8 +365,15 @@ struct PersistentVehicleSheet: View {
         ScrollView(.vertical) {
             contentStack
                 // Never inset the content for the status bar — see
-                // `VehicleSheetPager.statusBarGap`.
+                // `VehicleHomeContainer.statusBarGap`.
                 .background(ScrollViewInsetSentinel.View())
+                .background {
+                    ConsolePanAttachment(
+                        ownsVerticalPan: heroPull > 0 || consoleDrag != nil,
+                        onChanged: updateConsoleDrag,
+                        onEnded: endConsoleDrag
+                    )
+                }
                 // Side margin, measured from the CARD's edge — hence
                 // the `edgeInset`: the ScrollView spans the whole page
                 // (see below), and the card's edge is that far inside
@@ -339,22 +411,6 @@ struct PersistentVehicleSheet: View {
                 // reachable after the first `expansionTravel` points
                 // of offset were spent raising the card.
                 .padding(.bottom, expansionTravel)
-                // Pin the content while the card rises. Read from the
-                // scroll as it is drawn rather than from a state set off
-                // it, which would redraw the whole card on every frame.
-                //
-                // And past either detent where the scroll ends there —
-                // below the collapsed one always, above the expanded one
-                // when the card holds all its content (`contentFits`):
-                // the scroll's bounce would otherwise drop the content
-                // down inside the card, or slide it up under a header
-                // that has stopped. The card gives way instead (see
-                // `VehicleSheetPager.cardLayout(for:geo:)`), its content
-                // going with its top edge.
-                .visualEffect { [expansionTravel, contentFits] content, proxy in
-                    let offset = -proxy.frame(in: .scrollView).minY
-                    return content.offset(y: contentFits ? offset : min(offset, expansionTravel))
-                }
                 // Outside that pin, which it would otherwise ride on top
                 // of — it has one of its own.
                 .overlay(alignment: .top) {
@@ -363,7 +419,7 @@ struct PersistentVehicleSheet: View {
         }
         .modifier(BoxedScrollPosition(box: scroll))
         .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
+        .scrollBounceBehavior(.always)
         // The card does the clipping (`SheetChrome`), not the scroll: a
         // card bouncing above its expanded detent is taller than its
         // ScrollView for a moment, and content that carries on below
@@ -371,28 +427,22 @@ struct PersistentVehicleSheet: View {
         // rather than stop at a line above it.
         .scrollClipDisabled()
         // No edge effects: the pager runs through the safe areas (see
-        // `VehicleSheetPager.statusBarGap`), so a system effect would be
+        // `VehicleHomeContainer.statusBarGap`), so a system effect would be
         // drawn against the window's edge, over the card. The pinned
         // header has a backing of its own.
         .scrollEdgeEffectStyle(.none, for: .all)
         .scrollTargetBehavior(DetentSnapBehavior(travel: expansionTravel, tracker: offsetTracker))
+        .onPreferenceChange(HeroHeaderHeightPreferenceKey.self) { height in
+            guard height.isFinite, height > 0,
+                  abs(height - measuredHeaderHeight) > 0.5 else { return }
+            measuredHeaderHeight = height
+        }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y
         } action: { old, offset in
             guard offset.isFinite else { return }
             offsetTracker.offset = offset
             scrollOffsets.report(offset, for: bbVehicle.vin)
-            // 下拉深度 → 车模俯视进度（只在被拉离顶端时为正）。
-            let pull = min(1, max(0, -offset / 110))
-            if abs(pull - heroPull) > 0.02 { heroPull = pull }
-            // 页面已在最顶端，还继续往下拽：变身成俯视控制台。
-            // 阻尼由 ScrollView 自己的橡皮筋提供，这里只看拉到的深度。
-            if offset < -72, !showsTopConsole {
-                heroPull = 0
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    showsTopConsole = true
-                }
-            }
             // Thrown on through the expanded detent: the card's top edge
             // stops there while its content carries on, and bounces as
             // it does.
@@ -440,6 +490,8 @@ struct PersistentVehicleSheet: View {
                 offsetTracker.carriesMomentum = false
             }
             if letGo {
+                // Vehicle camera transitions are committed by the button-zone
+                // drag gesture. This phase path is reserved for sheet detents.
                 offsetTracker.isReleaseSorted = false
                 // The speed is this release's alone: one that
                 // `DetentSnapBehavior` wasn't asked about has none.
@@ -494,7 +546,7 @@ struct PersistentVehicleSheet: View {
             springToDetent(new == .expanded ? expansionTravel : 0, from: offsetTracker.offset, velocity: 0)
         }
         // The room to expand into changed under an expanded card
-        // (rotation, window resize, an error card appearing above it).
+        // (rotation, window resize).
         // The scroll offset still holds the OLD travel, which would
         // leave the card short of — or scrolled past — its new expanded
         // height, so shift it by the difference: the card stays
@@ -552,47 +604,59 @@ struct PersistentVehicleSheet: View {
         // page-wide whatever the inset — same reason its height is
         // fixed. The overhang is clipped off with everything else.
         .padding(.horizontal, -edgeInset)
+        // Stationary vehicle backdrop behind the ScrollView: upward drags
+        // scroll cards over the car without pushing the vehicle slot upward.
+        // Touch gestures still live in the ScrollView's hero spacer so users
+        // can orbit/pan/zoom the car when exposed, while scrolled cards stay
+        // interactive on top.
+        .background(alignment: .top) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: measuredHeaderHeight)
+                HomeHeroStage(
+                    vehicle: bbVehicle,
+                    primaryColor: bbVehicle.primaryColor,
+                    displayName: bbVehicle.displayName,
+                    isLocked: knownLockState,
+                    updatedText: bbVehicle.syncDate.map { formatLastUpdated($0) },
+                    rangeText: heroRangeValue,
+                    rangeUnit: appSettings.preferredDistanceUnit.abbreviation,
+                    rangeCaption: heroRangeCaption,
+                    energyPercent: heroEnergyPercent,
+                    progressIsFuel: true,
+                    height: activeHeroStageHeight,
+                    showsOverheadStatus: heroPull > 0.82,
+                    cameraFraming: $heroCameraFraming,
+                    pull: heroPull,
+                    allowsManualCamera: false,
+                    reportsUnitySlot: measuredHeaderHeight > 0
+                )
+                .padding(.top, stageTopGap)
+            }
+            .padding(.horizontal, SheetLayout.margin + edgeInset)
+            .opacity(measuredHeaderHeight > 0 ? 1 : 0)
+            .allowsHitTesting(false)
+        }
         // Glass behind content, in the SAME shape used by clip. Over
         // the upper half of the expansion an opaque fill comes up
         // over the glass: a floating card can afford to show the map
         // through it, a window-filling sheet of text can't — the
         // same switch the system's own sheets make at full height.
         .background {
-            Color.clear.glassEffect(.regular, in: shape)
-            shape
-                .fill(Color(uiColor: .sheetBackground))
-                .opacity(sheetOpacity)
+            ZStack {
+                if !unityPresenting {
+                    Color.clear.glassEffect(.regular, in: shape)
+                    shape
+                        .fill(Color(uiColor: .sheetBackground))
+                        .opacity(sheetOpacity)
+                }
+            }
+            .animation(unityPresenting && !reduceMotion ? .easeOut(duration: 0.38) : nil, value: unityPresenting)
         }
         // Clips the glass and any overflowing content to the card
         // shape, and draws its edge — until the card has become a
         // full-window sheet. A column still floats over the map
         // beside it, so it keeps its edge.
         .modifier(SheetChrome(shape: shape, floating: isColumn ? 1 : 1 - sheetOpacity))
-        // 俯视控制台：整页覆盖，滚动内容在它下面停住。
-        .overlay {
-            if showsTopConsole {
-                TopControlsView(
-                    vin: bbVehicle.vin,
-                    vehicleName: bbVehicle.displayName,
-                    tireStates: tireStates,
-                    hasWarning: vehicleHasWarning,
-                    palette: quickCommandPalette,
-                    slots: $quickSlots,
-                    onRun: { performQuickCommand($0) },
-                    onCollapse: {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                            showsTopConsole = false
-                        }
-                    }
-                )
-                .padding(.top, topSafeAreaInset)
-                .padding(.bottom, bottomSafeAreaInset)
-                // 背景铺满整个卡片，包括安全区留白：控制台是一整页，
-                // 不能让下面的功能格从底部透出来。
-                .background(DSColor.surface)
-                .transition(.opacity)
-            }
-        }
         // The gap the collapsed card floats in; gone once expanded.
         .padding(.horizontal, edgeInset)
         .padding(.bottom, edgeInset)
@@ -843,9 +907,10 @@ struct PersistentVehicleSheet: View {
                     .foregroundStyle(DSColor.danger)
                     .font(.system(size: 18, weight: .semibold))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("连接错误")
+                    Text(lastAPIError?.code == URLError.timedOut.rawValue ? "请求超时" : "连接错误")
                         .dsText(DSTypography.headline)
                     Text(message)
+                        .lineLimit(2)
                         .dsText(DSTypography.caption, color: DSColor.textSecondary)
                         .tint(DSColor.accent)
                 }
@@ -875,22 +940,50 @@ struct PersistentVehicleSheet: View {
             .modifier(SheetChrome(shape: shape))
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, outerInset)
-        .padding(.top, outerInset)
-        .padding(.bottom, errorCardGap)
-        // Report only the error card's own outer height, gap
-        // included — stable measurement that doesn't change with
-        // `cardHeight`. The pager adds this to its ScrollView frame
-        // so the error card fits above the main card, and lowers the
-        // expanded card by as much to keep the banner on screen.
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ErrorOverheadPreferenceKey.self,
-                    value: proxy.size.height
-                )
+    }
+
+    private func settleConsole(at target: CGFloat) {
+        let start = heroPull
+        if target == 0 { isEditingQuickSlots = false }
+        let duration = reduceMotion || abs(start - target) < 0.001 ? 0.0 : 0.34
+        let progress = $heroPull
+        consoleAnimation.run(for: duration, takingOver: false) { elapsed in
+            if elapsed >= duration {
+                progress.wrappedValue = target
+            } else {
+                // Critically damped spring. Camera and layout receive the same
+                // displayed value every frame, including after an interruption.
+                let time = elapsed / duration
+                let remaining = (1 + 8 * time) * exp(-8 * time)
+                progress.wrappedValue = target + (start - target) * remaining
             }
-        )
+        } completion: {}
+    }
+
+    private func updateConsoleDrag(_ translation: CGFloat) {
+        if let previous = consoleDrag {
+            heroPull = VehiclePullTransition.progress(startingAt: heroPull, translationY: translation - previous)
+        } else {
+            consoleAnimation.stop()
+            isEditingQuickSlots = false
+            heroPull = VehiclePullTransition.progress(startingAt: heroPull, translationY: translation)
+        }
+        consoleDrag = translation
+    }
+
+    private func endConsoleDrag(translation: CGFloat, velocity: CGFloat, cancelled: Bool) {
+        guard consoleDrag != nil else { return }
+        if !cancelled { updateConsoleDrag(translation) }
+        consoleDrag = nil
+        let target: CGFloat
+        if heroPull == 0 || heroPull == 1 {
+            target = heroPull
+        } else if !cancelled, abs(velocity) >= 700 {
+            target = velocity > 0 ? 1 : 0
+        } else {
+            target = heroPull >= 0.5 ? 1 : 0
+        }
+        settleConsole(at: target)
     }
 
     // MARK: - Chrome (drag handle + content area)
@@ -911,12 +1004,18 @@ struct PersistentVehicleSheet: View {
                 Color.clear.frame(width: 36, height: 5)
             } else {
                 ForEach(0 ..< bbVehicles.count, id: \.self) { index in
-                    Capsule()
-                        .fill(.tertiary)
-                        .frame(
-                            width: index == selectedIndex ? 20 : 5,
-                            height: 5
-                        )
+                    Button {
+                        onSelectVehicle(index)
+                    } label: {
+                        Capsule()
+                            .fill(index == selectedIndex ? Color.primary.opacity(0.72) : Color.secondary.opacity(0.35))
+                            .frame(width: index == selectedIndex ? 20 : 5, height: 5)
+                            .frame(minWidth: 12, minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("车辆 \(index + 1)")
+                    .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
                 }
             }
         }
@@ -942,47 +1041,180 @@ struct PersistentVehicleSheet: View {
 
     // MARK: - Content stack (sections)
 
+    private let expandedStageTopGap: CGFloat = 12
+    private let expandedHandleTopGap: CGFloat = 12
+    private let consoleBottomPadding: CGFloat = 12
+
+    private var stageTopGap: CGFloat {
+        unityEnabled ? 0 : expandedStageTopGap * heroPull
+    }
+
+    private var heroStageHeight: CGFloat {
+        let preferredHeight = min(320, expandedHeight * 0.39)
+        let roomAboveControls = expandedHeight - measuredHeaderHeight
+            - bottomSafeAreaInset - VehicleConsolePanel.Layout.minimumEditingHeight
+        // Reserve some of the viewport for separation around the car,
+        // including on displays where the editing grid nearly fills the page.
+        return max(120, min(preferredHeight, roomAboveControls - 24)).rounded()
+    }
+
+    /// Reclaim the space freed by hiding the home cards and tab bar for the
+    /// overhead vehicle stage while keeping the ScrollView spacer constant.
+    private var expandedHeroStageHeight: CGFloat {
+        let available = expandedHeight - measuredHeaderHeight - systemBottomInset
+            - consoleBottomPadding - VehicleConsolePanel.Layout.minimumEditingHeight
+            - expandedHandleTopGap - (unityEnabled ? 0 : expandedStageTopGap)
+        return max(heroStageHeight, available).rounded()
+    }
+
+    private var heroStageGrowth: CGFloat {
+        (expandedHeroStageHeight - heroStageHeight) * heroPull
+    }
+
+    private var activeHeroStageHeight: CGFloat {
+        heroStageHeight + heroStageGrowth
+    }
+
     @ViewBuilder
     private var contentStack: some View {
-        VStack(alignment: .leading, spacing: SheetLayout.sectionSpacing) {
-            // Controls — everything the collapsed card promises to show:
-            // the header's room, the car, two metrics and the four quick
-            // actions. All fixed heights, so the collapsed card is the
-            // same for every vehicle and every drive. Wrapped in its own
-            // VStack with a GeometryReader so its height can be reported
-            // up to the pager. Keep in step with `ControlsSizingTemplate`.
-            VStack(alignment: .leading, spacing: SheetLayout.rowSpacing) {
-                // The header's room. The header itself is drawn over the
-                // content, pinned to the top of the card (see
-                // `pinnedHeader`); laid out here, unseen, it still puts
-                // the content below it and counts in the controls' height.
+        // 严格按参考图重建的首页结构（390×844 基准）：
+        //   固定 Header（车名+状态 | 续航+能量条）
+        //   全宽沉浸式 3D 场景（无矩形卡片边界）
+        //   4 个圆形快捷按钮
+        //   下拉手势指示器
+        //   车辆位置 | 空调 双列卡片
+        //   聚合功能入口（单一容器）
+        //   品牌车型 · 里程 · VIN · 更多
+        // 车控九宫格不在这里 —— 已迁移到下拉展开的控制台。
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Header 占位：真实 header 由 pinnedHeader 覆盖绘制，
+                // 这里留出等高空间，保证内容从它下方开始。
                 headerRow
                     .hidden()
-                VehicleHeroCard(
-                    vehicle: bbVehicle,
-                    primaryColor: bbVehicle.primaryColor,
-                    isLocked: bbVehicle.lockStatus == .locked,
-                    hasWarning: vehicleHasWarning,
-                    chips: heroChips,
-                    tireStates: tireStates,
-                    pull: heroPull
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: HeroHeaderHeightPreferenceKey.self,
+                                value: proxy.size.height
+                            )
+                        }
+                    }
+
+                // ① 全宽沉浸式车辆场景的透明交互占位：实际车模固定在
+                // ScrollView 后方背景层，上拉滚动时卡片盖过车模而车模不动。
+                HomeHeroInteractionLayer(
+                    cameraFraming: $heroCameraFraming,
+                    height: heroStageHeight,
+                    enabled: heroPull == 0
                 )
-                VehicleMetricCards(metrics: metrics)
-                QuickActionGrid(actions: quickActions)
+                .padding(.top, stageTopGap)
+
             }
-            .background(
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: ControlsHeightPreferenceKey.self,
-                        value: proxy.size.height
-                    )
+            // Only translate the cards. Their layout footprint stays constant, so a
+            // reversal never causes ScrollView to clamp its offset or recenter the hero.
+            let travel = max(0, expandedHeight - measuredHeaderHeight - heroStageHeight
+                             - stageTopGap - VehicleConsolePanel.Layout.homeFootprint + 32)
+            VStack(alignment: .leading, spacing: 0) {
+                if bbVehicle.isChinaKia, let faults = bbVehicle.cabinStatus?.kiaFaults, let first = faults.first {
+                    NavigationLink {
+                        AutoCareView(vehicle: bbVehicle)
+                    } label: {
+                        Label(faults.count == 1 ? first.title : "车辆异常（\(faults.count)） · \(first.title)",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DSColor.warning)
+                            .lineLimit(1)
+                            .padding(.bottom, 8)
+                    }
                 }
-            )
-            statusBars
-            actionTiles
-            detailRows
+                HomeDualCards(
+                    location: safeLocation, locationFetchedAt: bbVehicle.locationFetchedAt,
+                    placeName: safeLocation == nil ? nil : VehiclePlaceCache.shared.name(for: bbVehicle),
+                    climateOn: bbVehicle.reportedAirOn,
+                    setPoint: bbVehicle.reportedSetPoint,
+                    fuelPercent: bbVehicle.cabinStatus?.fuelPercent ?? safeGasRange?.percentage,
+                    fuelRangeText: safeGasRange.map { "\(rangeValueText($0.range.length, units: $0.range.units)) \(appSettings.preferredDistanceUnit.abbreviation)" },
+                    showsFuelCard: true,
+                    usesScenes: bbVehicle.isChinaKia,
+                    stations: stations,
+                    onFuel: { fuelPresented = true },
+                    onLocation: { sheetPresentation.show(.vehicleMap(vehicle: bbVehicle)) },
+                    onClimate: { sheetPresentation.show(.climateSettings(vehicle: bbVehicle, extreme: $0)) }
+                )
+                .padding(.top, 12)
+                .sheet(isPresented: $fuelPresented) {
+                    FuelDashboard(vehicle: bbVehicle, percent: bbVehicle.cabinStatus?.fuelPercent ?? safeGasRange?.percentage,
+                                  range: safeGasRange?.range, stations: stations)
+                        .id(bbVehicle.vin)
+                }
+
+                if bbVehicle.isChinaKia {
+                    HomeClimateScenes(vehicle: bbVehicle, presets: filteredClimatePresets, managing: $managingScenes)
+                        .id(bbVehicle.id)
+                        .padding(.top, 10)
+                }
+
+                HomeFeatureList(onSelect: handleFeature)
+                    .kiaMiniProgramPrompt(isPresented: $keyPromptPresented)
+                    .padding(.top, 14)
+
+                HomeVehicleFooter(
+                    vehicle: bbVehicle,
+                    odometerText: homeOdometerText,
+                    onMore: { sheetPresentation.show(.vehicleInfo(vehicle: bbVehicle)) }
+                )
+                .padding(.top, 14)
+            }
+            .background {
+                VehicleCardBackdrop(fill: unityPresenting ? DSColor.canvas : Color(uiColor: .sheetBackground))
+                    .padding(.horizontal, -(SheetLayout.margin + edgeInset))
+                    .allowsHitTesting(false)
+            }
+            .offset(y: travel * heroPull)
+            .allowsHitTesting(heroPull == 0)
+            .accessibilityHidden(heroPull > 0)
+            .padding(.top, VehicleConsolePanel.Layout.homeFootprint)
+            .overlay(alignment: .top) {
+                VehicleConsolePanel(
+                    vin: bbVehicle.vin,
+                    slots: $quickSlots,
+                    isEditing: $isEditingQuickSlots,
+                    palette: VehicleQuickCommand.controls(
+                        locked: knownLockState, engine: bbVehicle.engineOn,
+                        windows: bbVehicle.windowOpen?.anyOpen ?? bbVehicle.cabinStatus?.windowsOpen, trunk: bbVehicle.trunkOpen),
+                    progress: heroPull,
+                    runningCommandID: runningQuickCommandID.map(VehicleQuickCommand.slotID),
+                    handleTopGap: heroStageGrowth + expandedHandleTopGap * heroPull,
+                    onRun: performQuickCommand,
+                    onCollapse: { settleConsole(at: 0) }
+                )
+                .environment(\.colorScheme, systemColorScheme)
+            }
         }
+        // 水平边距由外层容器统一提供（SheetLayout.margin + edgeInset），
+        // 这里不再重复添加，避免总边距翻倍到 32pt。
         .environment(\.sheetWidthSlack, widthSlack)
+    }
+
+    // MARK: - 首页数据（只取真实字段）
+
+    private var homeOdometerText: String? {
+        let km = bbVehicle.odometer.units.convert(bbVehicle.odometer.length, to: .kilometers)
+        guard km > 0 else { return nil }
+        return "\(Int(km.rounded()).formatted()) km"
+    }
+
+    private func handleFeature(_ id: HomeFeatureID) {
+        switch id {
+        case .digitalKey: keyPromptPresented = true
+        case .userSettings: sheetPresentation.show(.userSettings(vehicle: bbVehicle))
+        case .safety:       sheetPresentation.show(.vehicleStatus(vehicle: bbVehicle))
+        case .diagnostics:  sheetPresentation.show(.autoCare(vehicle: bbVehicle))
+        case .trips:        sheetPresentation.show(.tripDetails(vehicle: bbVehicle))
+        case .reservation:  sheetPresentation.show(.engineReservation(vehicle: bbVehicle))
+        case .notifications: sheetPresentation.show(.more(vehicle: bbVehicle))
+        case .more:         sheetPresentation.show(.more(vehicle: bbVehicle))
+        }
     }
 
     // MARK: - Header (ZStack: title + drag handle + refresh button)
@@ -999,6 +1231,7 @@ struct PersistentVehicleSheet: View {
         let travel = expansionTravel
         let fadeIn = SheetLayout.headerFadeIn
         headerRow
+            .environment(\.colorScheme, systemColorScheme)
             .padding(.horizontal, SheetLayout.margin + edgeInset)
             // All of it the header's to tap, its backing's overhang
             // included, so that a tap on it can't land on a row scrolled
@@ -1007,7 +1240,10 @@ struct PersistentVehicleSheet: View {
             .contentShape(Rectangle())
             .padding(.bottom, -SheetLayout.headerOverhang)
             .visualEffect { content, proxy in
-                content.offset(y: -proxy.frame(in: .scrollView).minY)
+                let minY = proxy.frame(in: .scrollView).minY
+                // Pin only after the header has scrolled above the top.
+                // During a pull (minY > 0), let the page carry it down.
+                return content.offset(y: max(0, -minY))
             }
             // Pinned the same way, by an effect of its own. Only content
             // scrolled on past the expanded detent goes under the header,
@@ -1015,7 +1251,8 @@ struct PersistentVehicleSheet: View {
             .background(alignment: .top) {
                 HeaderBackdrop(isOpaque: travel > 0)
                     .visualEffect { [contentFits] content, proxy in
-                        let offset = -proxy.frame(in: .scrollView).minY
+                        let minY = proxy.frame(in: .scrollView).minY
+                        let offset = max(0, -minY)
                         // Nothing ever scrolls under the header of a card
                         // that holds all its content.
                         return content
@@ -1025,48 +1262,149 @@ struct PersistentVehicleSheet: View {
             }
     }
 
+    private var weatherButton: some View {
+        Button { weatherExpanded.toggle() } label: {
+            HStack(spacing: 3) {
+                Image(systemName: weatherManager.badgeSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(weatherManager.badgeText ?? "天气")
+                    .font(.system(size: 11, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .rotationEffect(.degrees(weatherExpanded ? 180 : 0))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .frame(minHeight: 20)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("天气实况，" + (weatherManager.badgeText ?? "暂无天气"))
+        .accessibilityValue(weatherExpanded ? "已展开" : "已收起")
+    }
+
+    private var weatherPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("天气实况").font(.headline)
+                Spacer()
+                Button("收起天气", systemImage: "xmark") { weatherExpanded = false }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+            }
+            ScrollView {
+                KiaPageReadings(bbVehicle, .weather)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(16)
+        .frame(maxWidth: 370, maxHeight: 340)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .accessibilityAction(.escape) { weatherExpanded = false }
+        #if DEBUG
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+            if ProcessInfo.processInfo.arguments.contains("-CheckWeatherPanel") {
+                NSLog("[WeatherPanel] %@", String(describing: rect))
+            }
+        }
+        #endif
+    }
+
     @ViewBuilder
     private var headerRow: some View {
-        // ZStack of header elements: title + drag handle +
-        // refresh button. The HStack of title+refresh is offset
-        // down by the card's margin, and the handle sits above
-        // them inside that margin, at the very top of the row.
+        // The title and range share a row under the card's drag handle.
         ZStack(alignment: .top) {
-            // Title (leading) + refresh button (trailing).
-            //
-            // `alignment: .top` (not `.center`) so the refresh
-            // button's top edge sits exactly at the HStack content
-            // top. With `.center`, the taller title VStack (title +
-            // "Updated" subtitle) pushes the centered button down
-            // by a point or two, breaking the uniform top/trailing
-            // margin equation.
             HStack(alignment: .top) {
                 // Server timestamp sits right under the title — when
                 // "was it updated recently?" is the question, having
                 // the answer here beats making the user scroll. VIN
                 // lives in the detail rows since it's reference info,
                 // not glanceable.
-                SheetTitle(
-                    name: bbVehicle.displayName,
-                    updated: bbVehicle.lastUpdated.map { formatLastUpdated($0) }
-                )
-                Spacer(minLength: 0)
-                HStack(spacing: DSSpacing.xs) {
-                    // 设置从系统工具栏搬到这里：整页卡片盖住了导航栏，
-                    // 齿轮必须留在页面之内才能点到。
-                    DSCircleGlyphButton(systemImage: "gearshape.fill") {
-                        sheetPresentation.show(.settings)
+                // 左：车名 + 锁车状态 + 更新时间（不接受重复的车辆状态）
+                VStack(alignment: .leading, spacing: 3) {
+                    Group {
+                        if bbVehicles.count > 1 {
+                            Menu {
+                                ForEach(bbVehicles.indices, id: \.self) { index in
+                                    Button { onSelectVehicle(index) } label: {
+                                        Label(bbVehicles[index].displayName + " · " + String(bbVehicles[index].vin.suffix(4)), systemImage: index == selectedIndex ? "checkmark" : "car")
+                                    }
+                                }
+                            } label: {
+                                HStack { Text(bbVehicle.displayName); Image(systemName: "chevron.down").font(.caption.bold()) }
+                            }
+                        } else { Text(bbVehicle.displayName) }
                     }
-                    DSCircleGlyphButton(
-                        systemImage: showRefreshSuccess ? "checkmark" : "arrow.clockwise",
-                        tint: showRefreshSuccess ? DSColor.success : DSColor.textSecondary,
-                        isBusy: isRefreshing
-                    ) {
-                        Task { await refreshStatus(forceCacheBypass: true) }
+                        .font(.system(size: 23, weight: .semibold, design: .rounded))
+                        .foregroundStyle(DSColor.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    HStack(spacing: 6) {
+                        if let locked = knownLockState {
+                            Text(locked ? "已上锁" : "未上锁")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(locked ? DSColor.success : DSColor.warning)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background((locked ? DSColor.success : DSColor.warning).opacity(0.13),
+                                            in: Capsule())
+                        }
+                        if bbVehicle.isChinaKia || weatherManager.badgeText != nil {
+                            weatherButton
+                        }
+                        TimelineView(.periodic(from: .now, by: VehicleRefreshCoordinator.Configuration.minimumInterval)) { timeline in
+                            Text(refreshCaption(at: timeline.date))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(DSColor.textPrimary.opacity(0.82))
+                                .lineLimit(1)
+                        }
+                        Button {
+                            Task { await refreshStatus(forceCacheBypass: true) }
+                        } label: {
+                            Group {
+                                if VehicleRefreshCoordinator.shared.state(for: bbVehicle).refreshing {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .semibold))
+                                }
+                            }
+                            .frame(width: 26, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("刷新车辆状态")
                     }
-                    .disabled(isRefreshing)
                 }
-                .followingCardEdge(slack: widthSlack)
+                .layoutPriority(1)
+
+                Spacer(minLength: 8)
+
+                // 右：续航 + 能量条（严格与车名左右排列）
+                Button { fuelPresented = true } label: {
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(heroRangeValue ?? "--")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .foregroundStyle(DSColor.textPrimary)
+                            .contentTransition(.numericText())
+                        Text(appSettings.preferredDistanceUnit.abbreviation)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(DSColor.textSecondary)
+                    }
+                    if let p = heroEnergyPercent {
+                        ProgressBarTrack(
+                            value: max(0, min(100, p)),
+                            tint: p <= (15) ? DSColor.warning : DSColor.accent
+                        )
+                        .frame(width: 88, height: 5)
+                    } else {
+                        Text(heroRangeCaption)
+                            .font(.system(size: 10))
+                            .foregroundStyle(DSColor.textTertiary)
+                    }
+                }
+                }.buttonStyle(.plain).accessibilityHint("查看上次加油与油耗")
             }
             .setForCollapsedCard(slack: widthSlack)
             // 状态栏 + 页面边距：整页卡片铺到窗口顶端，内容从这里
@@ -1093,7 +1431,6 @@ struct PersistentVehicleSheet: View {
     /// ones the vehicle reports are drawn.
     private var heroChips: [VehicleHeroCard.StatusChip] {
         var chips: [VehicleHeroCard.StatusChip] = []
-        let isLocked = bbVehicle.lockStatus == .locked
         switch bbVehicle.lockStatus {
         case .locked:
             chips.append(.init(id: "lock", icon: "lock.fill", text: "已上锁", state: .ok))
@@ -1112,14 +1449,9 @@ struct PersistentVehicleSheet: View {
                 state: open ? .warning : .neutral
             ))
         }
-        let trunk = bbVehicle.trunkOpen ?? false
-        let hood = bbVehicle.hoodOpen ?? false
-        chips.append(.init(
-            id: "trunk",
-            icon: (trunk || hood) ? "exclamationmark.triangle.fill" : "car.rear",
-            text: (trunk || hood) ? "行李箱开" : "行李箱关",
-            state: (trunk || hood) ? .warning : .neutral
-        ))
+        if let open = bbVehicle.trunkOpen {
+            chips.append(.init(id: "trunk", icon: "car.rear", text: open ? "后备箱开" : "后备箱关", state: open ? .warning : .neutral))
+        }
         if let tyres = bbVehicle.tirePressureWarning {
             chips.append(.init(
                 id: "tyres",
@@ -1131,58 +1463,93 @@ struct PersistentVehicleSheet: View {
         return chips
     }
 
-    /// 四轮胎压状态（前左、前右、后左、后右），没有数据时为空。
-    private var tireStates: [VehicleHeroCard.StatusChip.State] {
-        guard let tyres = bbVehicle.tirePressureWarning else { return [] }
-        return [
-            tyres.frontLeft ? .warning : .ok,
-            tyres.frontRight ? .warning : .ok,
-            tyres.rearLeft ? .warning : .ok,
-            tyres.rearRight ? .warning : .ok,
-        ]
-    }
-
     // MARK: - Quick console commands
 
-    /// 俯视控制台里可以放的全部功能（都是页面上真实存在的命令）。
-    private var quickCommandPalette: [VehicleQuickCommand] {
-        var commands: [VehicleQuickCommand] = [
-            .init(id: "lock", title: "上锁", systemImage: "lock.fill"),
-            .init(id: "unlock", title: "解锁", systemImage: "lock.open.fill"),
-            .init(id: "startEngine", title: "启动引擎", systemImage: "power"),
-            .init(id: "stopEngine", title: "关闭引擎", systemImage: "poweroff"),
-            .init(id: "climateSettings", title: "空调设定", systemImage: "fan"),
-            .init(id: "diagnostics", title: "车辆诊断", systemImage: "stethoscope"),
-            .init(id: "reservation", title: "预约启动", systemImage: "clock.badge.checkmark"),
-            .init(id: "vehiclesStatus", title: "车况", systemImage: "gauge.with.dots.needle.67percent"),
-            .init(id: "surroundView", title: "全景影像", systemImage: "camera.viewfinder"),
-            .init(id: "userSettings", title: "用户设定", systemImage: "slider.horizontal.3"),
-            .init(id: "trips", title: "行程历史", systemImage: "road.lanes"),
-            .init(id: "notifications", title: "提醒设置", systemImage: "bell.badge"),
-            .init(id: "more", title: "更多", systemImage: "ellipsis.circle"),
-            .init(id: "refresh", title: "刷新", systemImage: "arrow.clockwise"),
-        ]
-        if bbVehicle.showsSurroundView == false {
-            commands.removeAll { $0.id == "surroundView" }
+    @MainActor
+    private func showQuickCommandNotice(_ title: String, message: String) {
+        guard UIApplication.shared.applicationState == .active else { return }
+        quickCommandNotice = QuickCommandNotice(title: title, message: message)
+    }
+
+    private func quickCommandVerification(
+        for id: String
+    ) -> (@Sendable (VehicleStatus) -> Bool)? {
+        switch id {
+        case "lock": { $0.lockStatus == .locked }
+        case "unlock": { $0.lockStatus == .unlocked }
+        case "startEngine": { $0.engineOn == true }
+        case "stopEngine": { $0.engineOn == false }
+        case "winClose": { ($0.windowOpen?.anyOpen ?? $0.cabinStatus?.windowsOpen) == false }
+        default: nil
         }
-        return commands
     }
 
     private func performQuickCommand(_ command: VehicleQuickCommand) {
         switch command.id {
-        case "lock": Task { await toggleLock(targetLocked: true) }
-        case "unlock": Task { await toggleLock(targetLocked: false) }
-        case "startEngine":
-            guard let account = bbVehicle.account else { return }
-            Task {
-                try? await account.startClimate(
-                    bbVehicle, options: nil, modelContext: modelContext
-                )
+        case "lock", "unlock", "startEngine", "stopEngine", "hornLight", "flash", "winOpen", "winClose", "trunk":
+            guard runningQuickCommandID == nil else { return }
+            guard let account = bbVehicle.account else {
+                showQuickCommandNotice("无法发送", message: "请先登录并关联车辆。")
+                return
             }
-        case "stopEngine":
-            guard let account = bbVehicle.account else { return }
-            Task {
-                try? await account.stopClimate(bbVehicle, modelContext: modelContext)
+            runningQuickCommandID = command.id
+            Task { @MainActor in
+                defer { runningQuickCommandID = nil }
+                let outcome: VehicleCommandOutcome
+                do {
+                    switch command.id {
+                    case "lock":
+                        outcome = try await account.lockVehicle(bbVehicle, modelContext: modelContext)
+                    case "unlock":
+                        outcome = try await account.unlockVehicle(bbVehicle, modelContext: modelContext)
+                    case "startEngine":
+                        outcome = try await account.startClimate(bbVehicle, options: nil, modelContext: modelContext)
+                    case "stopEngine":
+                        outcome = try await account.stopClimate(bbVehicle, modelContext: modelContext)
+                    case "hornLight":
+                        outcome = try await account.hornAndFlash(bbVehicle, modelContext: modelContext)
+                    case "flash":
+                        outcome = try await account.flashLights(bbVehicle, modelContext: modelContext)
+                    case "winOpen":
+                        outcome = try await account.openWindows(bbVehicle, modelContext: modelContext)
+                    case "winClose":
+                        outcome = try await account.closeWindows(bbVehicle, modelContext: modelContext)
+                    case "trunk":
+                        outcome = try await account.unlockTrunk(bbVehicle, modelContext: modelContext)
+                    default:
+                        return
+                    }
+                } catch let error as APIError where error.errorType == .statusVerificationTimeout {
+                    showQuickCommandNotice("\(command.title) · 等待确认", message: "指令已发送，车辆还未回报结果。请稍后手动刷新车况。")
+                    return
+                } catch {
+                    guard !(error is CancellationError) else { return }
+                    handleError(error, action: command.title)
+                    return
+                }
+
+                if bbVehicle.isChinaKia { return }
+                if outcome == .confirmed {
+                    showQuickCommandNotice("\(command.title)成功", message: "车辆执行已确认。请稍后手动刷新车况。")
+                } else if let condition = quickCommandVerification(for: command.id) {
+                    do {
+                        try await bbVehicle.waitForStatusChange(
+                            modelContext: modelContext,
+                            condition: condition,
+                            maxAttempts: 3,
+                            initialDelaySeconds: 3,
+                            retryDelaySeconds: 5
+                        )
+                        showQuickCommandNotice("\(command.title)成功", message: "车辆状态已确认。请稍后手动刷新车况。")
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        showQuickCommandNotice("\(command.title) · 等待确认", message: "指令已发送，暂未确认车辆状态。请稍后手动刷新车况。")
+                    }
+                } else {
+                    showQuickCommandNotice("\(command.title) · 已受理，待确认", message: "服务器已接收指令。请稍后手动刷新车况。")
+                }
+
             }
         case "climateSettings": sheetPresentation.show(.climateSettings(vehicle: bbVehicle))
         case "diagnostics": sheetPresentation.show(.autoCare(vehicle: bbVehicle))
@@ -1200,78 +1567,31 @@ struct PersistentVehicleSheet: View {
 
     // MARK: - Metrics
 
-    /// The two big readings. An EV shows range and charge; a combustion
-    /// vehicle shows range and fuel. A plug-in hybrid shows the EV pair —
-    /// its tank is reported in the fuel bar below the fold.
-    private var metrics: [VehicleMetric] {
-        let unit = appSettings.preferredDistanceUnit
-        if let ev = safeEvStatus {
-            let range = ev.evRange.range
-            return [
-                VehicleMetric(
-                    id: "range",
-                    title: "续航",
-                    value: rangeValueText(range.length, units: range.units),
-                    unit: unit.abbreviation,
-                    caption: "纯电续航",
-                    progress: nil
-                ),
-                VehicleMetric(
-                    id: "charge",
-                    title: "电量",
-                    value: "\(Int(ev.evRange.percentage.rounded()))",
-                    unit: "%",
-                    caption: ev.charging ? "正在充电" : "电池余量",
-                    progress: ev.evRange.percentage,
-                    tint: ev.evRange.percentage <= 20
-                        ? DSColor.warning
-                        : DSColor.textPrimary
-                ),
-            ]
-        }
-        if let gas = safeGasRange {
-            return [
-                VehicleMetric(
-                    id: "range",
-                    title: "续航",
-                    value: rangeValueText(gas.range.length, units: gas.range.units),
-                    unit: unit.abbreviation,
-                    caption: "燃油续航",
-                    progress: nil
-                ),
-                VehicleMetric(
-                    id: "fuel",
-                    title: "油量",
-                    value: "\(Int(gas.percentage.rounded()))",
-                    unit: "%",
-                    caption: "油箱余量",
-                    progress: gas.percentage,
-                    tint: gas.percentage <= 15 ? DSColor.warning : DSColor.textPrimary
-                ),
-            ]
-        }
-        return [
-            VehicleMetric(
-                id: "range",
-                title: "续航",
-                value: "--",
-                unit: unit.abbreviation,
-                caption: "暂无数据",
-                progress: nil
-            ),
-            VehicleMetric(
-                id: "charge",
-                title: "电量",
-                value: "--",
-                unit: "%",
-                caption: "暂无数据",
-                progress: nil
-            ),
-        ]
+    // MARK: - 沉浸区数据（只取真实可得字段，缺失则为 nil/空态）
+
+    /// 驻车状态：当前数据层未提供换挡/驻车字段，返回 nil 由 UI 显示空态，
+    /// 不伪造。若后续 API 暴露该字段，在此接入即可。
+    private var heroIsParked: Bool? { nil }
+
+    private var heroRangeCaption: String {
+        safeGasRange != nil ? "燃油续航" : "暂无数据"
     }
 
-    /// A range's number alone, converted to the preferred unit. The unit
-    /// is set separately, small, beside the big number.
+    private var heroRangeValue: String? {
+        if let gas = safeGasRange {
+            let r = gas.range
+            guard r.length > 0 else { return nil }
+            let c = r.units.convert(r.length, to: appSettings.preferredDistanceUnit)
+            return c.formatted(.number.precision(.fractionLength(0)))
+        }
+        return nil
+    }
+
+    private var heroEnergyPercent: Double? {
+        if let fuel = bbVehicle.cabinStatus?.fuelPercent ?? safeGasRange?.percentage { return fuel }
+        return nil
+    }
+
     private func rangeValueText(_ length: Double, units: Distance.Units) -> String {
         guard length > 0 else { return "--" }
         let converted = units.convert(length, to: appSettings.preferredDistanceUnit)
@@ -1282,276 +1602,6 @@ struct PersistentVehicleSheet: View {
 
     /// The four round actions. Each keeps the row's long-press menu, so
     /// both directions of a command are always one press away.
-    private var quickActions: [QuickAction] {
-        var actions: [QuickAction] = []
-        let isLocked = bbVehicle.lockStatus == .locked
-
-        actions.append(QuickAction(
-            id: "lock",
-            title: isLocked ? "解锁" : "上锁",
-            systemImage: isLocked ? "lock.open.fill" : "lock.fill",
-            tint: isLocked ? DSColor.textPrimary : DSColor.warning,
-            isActive: isLocked,
-            isBusy: isLockBusy,
-            menu: AnyView(lockMenuContent)
-        ) {
-            Task { await toggleLock(targetLocked: !isLocked) }
-        })
-
-        let isClimateOn = bbVehicle.climateStatus?.airControlOn ?? false
-        actions.append(QuickAction(
-            id: "climate",
-            title: isClimateOn ? "关空调" : "开空调",
-            systemImage: isClimateOn ? "fan.slash" : "fan",
-            tint: isClimateOn ? DSColor.accent : DSColor.textPrimary,
-            isActive: isClimateOn,
-            isBusy: isClimateBusy,
-            menu: AnyView(climateMenuContent(isClimateOn: isClimateOn))
-        ) {
-            Task { await toggleClimate(start: !isClimateOn) }
-        })
-
-        // Offered for every vehicle that can charge, even before its
-        // status has arrived — the row this replaced was always there,
-        // and a command can be sent regardless of what the server last
-        // reported.
-        if bbVehicle.fuelType.hasElectricCapability {
-            let isCharging = safeEvStatus?.charging ?? false
-            actions.append(QuickAction(
-                id: "charge",
-                title: isCharging ? "停止充电" : "开始充电",
-                systemImage: isCharging ? "bolt.slash.fill" : "bolt.fill",
-                tint: isCharging ? DSColor.success : DSColor.textPrimary,
-                isActive: isCharging,
-                isBusy: isChargingBusy,
-                menu: AnyView(chargingMenuContent(isCharging: isCharging))
-            ) {
-                Task { await toggleCharging(start: !isCharging) }
-            })
-        }
-
-        if let location = safeLocation {
-            let apps = NavigationHelper.availableMapApps
-            let coordinate = CLLocationCoordinate2D(
-                latitude: location.latitude,
-                longitude: location.longitude
-            )
-            let name = bbVehicle.displayName
-            actions.append(QuickAction(
-                id: "navigate",
-                title: "导航",
-                systemImage: "location.fill",
-                menu: AnyView(Group {
-                    Button {
-                        sheetPresentation.show(.vehicleMap(vehicle: bbVehicle))
-                    } label: {
-                        Label("在地图中查看", systemImage: "map")
-                    }
-                    NavigationMenuContent(
-                        coordinate: coordinate,
-                        destinationName: name
-                    )
-                })
-            ) {
-                guard let app = apps.first else { return }
-                NavigationHelper.navigate(
-                    using: app,
-                    to: coordinate,
-                    destinationName: name
-                )
-            })
-        }
-
-        return actions
-    }
-
-    @ViewBuilder
-    private var lockMenuContent: some View {
-        Button {
-            Task { await toggleLock(targetLocked: true) }
-        } label: {
-            Label("上锁", systemImage: "lock.fill")
-        }
-        Button {
-            Task { await toggleLock(targetLocked: false) }
-        } label: {
-            Label("解锁", systemImage: "lock.open.fill")
-        }
-    }
-
-    /// Climate as one short line: what it is doing, and at what
-    /// temperature while it is doing it.
-    private var climateSubtitle: String {
-        let isClimateOn = bbVehicle.climateStatus?.airControlOn ?? false
-        guard isClimateOn, let status = bbVehicle.climateStatus else {
-            return "已关闭"
-        }
-        let temp = status.temperature
-        if temp.isPlausibleForDisplay {
-            let formatted = temp.units.format(temp.value, to: appSettings.preferredTemperatureUnit)
-            return "运行中 · \(formatted)"
-        }
-        return "运行中"
-    }
-
-    // MARK: - Status bars (below the fold)
-
-    /// Climate, charge and fuel as one-line strips under the metrics.
-    /// Collapsed they are readouts; opened they hold the commands that
-    /// used to live in the sections above.
-    @ViewBuilder
-    private var statusBars: some View {
-        VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            let isClimateOn = bbVehicle.climateStatus?.airControlOn ?? false
-            VehicleStatusBar(
-                icon: isClimateOn ? "fan" : "fan.slash",
-                tint: isClimateOn ? DSColor.accent : DSColor.textSecondary,
-                title: "空调",
-                value: climateStatusText ?? climateSubtitle,
-                trailingIcon: isClimateOn ? "wind" : nil
-            ) {
-                DSStatusActionRow(actions: climateActions(isClimateOn: isClimateOn))
-            }
-
-            if let ev = safeEvStatus {
-                VehicleStatusBar(
-                    icon: "bolt.fill",
-                    tint: ev.charging ? DSColor.success : DSColor.textSecondary,
-                    title: "充电",
-                    value: chargingStatusText ?? chargeStateText(ev),
-                    trailingIcon: ev.charging ? "bolt.fill" : nil
-                ) {
-                    VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                        DSStatusActionRow(actions: chargingActions(isCharging: ev.charging))
-                        EVChargingProgressView(
-                            formattedRange: "",
-                            batteryPercentage: Int(ev.evRange.percentage),
-                            isCharging: ev.charging,
-                            chargeSpeed: ev.charging && ev.chargeSpeed > 0
-                                ? String(format: "%.1f kW", ev.chargeSpeed) : nil,
-                            chargeTimeRemaining: ev.charging && ev.chargeTime > .seconds(0)
-                                ? ev.chargeTime.formatted(
-                                    .units(allowed: [.hours, .minutes], width: .abbreviated)
-                                ) : nil,
-                            targetSOC: ev.currentTargetSOC,
-                            showHeader: false,
-                            chargingColor: bbVehicle.chargingColor
-                        )
-                    }
-                }
-            }
-
-            if let gas = safeGasRange {
-                VehicleStatusBar(
-                    icon: "fuelpump.fill",
-                    title: "燃油",
-                    value: "\(rangeValueText(gas.range.length, units: gas.range.units)) \(appSettings.preferredDistanceUnit.abbreviation) · \(Int(gas.percentage.rounded()))%",
-                    isExpandable: false
-                ) {
-                    EmptyView()
-                }
-            }
-        }
-        .environment(\.sheetWidthSlack, 0)
-    }
-
-    private func climateActions(isClimateOn: Bool) -> [DSStatusAction] {
-        var actions: [DSStatusAction] = [
-            DSStatusAction(
-                id: "start",
-                title: "启动",
-                systemImage: "fan",
-                isBusy: isClimateBusy
-            ) {
-                Task { await toggleClimate(start: true) }
-            },
-            DSStatusAction(
-                id: "stop",
-                title: "关闭",
-                systemImage: "fan.slash",
-                isDestructive: isClimateOn,
-                isBusy: isClimateBusy
-            ) {
-                Task { await toggleClimate(start: false) }
-            },
-            DSStatusAction(
-                id: "settings",
-                title: "设定",
-                systemImage: "slider.horizontal.3"
-            ) {
-                sheetPresentation.show(.climateSettings(vehicle: bbVehicle))
-            },
-        ]
-        for preset in filteredClimatePresets where !preset.isSelected {
-            let options = preset.climateOptions
-            actions.append(DSStatusAction(
-                id: "preset-\(preset.id)",
-                title: preset.name,
-                systemImage: preset.iconName
-            ) {
-                Task { await toggleClimate(start: true, options: options) }
-            })
-        }
-        return actions
-    }
-
-    private func chargingActions(isCharging: Bool) -> [DSStatusAction] {
-        var actions: [DSStatusAction] = [
-            DSStatusAction(
-                id: "start",
-                title: "开始",
-                systemImage: "bolt.fill",
-                isBusy: isChargingBusy
-            ) {
-                Task { await toggleCharging(start: true) }
-            },
-            DSStatusAction(
-                id: "stop",
-                title: "停止",
-                systemImage: "bolt.slash",
-                isDestructive: isCharging,
-                isBusy: isChargingBusy
-            ) {
-                Task { await toggleCharging(start: false) }
-            },
-            DSStatusAction(
-                id: "limit",
-                title: "上限",
-                systemImage: "battery.100percent"
-            ) {
-                sheetPresentation.show(.chargeLimitSettings(vehicle: bbVehicle))
-            },
-        ]
-        if bbVehicle.showsChargingSchedule {
-            actions.append(DSStatusAction(
-                id: "schedule",
-                title: "计划",
-                systemImage: "calendar.badge.clock"
-            ) {
-                sheetPresentation.show(.chargingSchedule(vehicle: bbVehicle))
-            })
-        }
-        return actions
-    }
-
-    /// Charging state in one short line: what the car is doing, and at
-    /// what rate when it is doing it.
-    private func chargeStateText(_ ev: VehicleStatus.EVStatus) -> String {
-        if ev.charging {
-            if ev.chargeSpeed > 0 {
-                return "充电中 · \(String(format: "%.1f kW", ev.chargeSpeed))"
-            }
-            return "充电中"
-        }
-        if ev.isWaitingForScheduledCharge {
-            if let start = ev.expectedChargeStart(after: Date()) {
-                return "\(start.formatted(date: .omitted, time: .shortened)) 开始充电"
-            }
-            return "等待充电"
-        }
-        return ev.pluggedIn ? "已插枪待充电" : "未插枪"
-    }
-
     // MARK: - Below-the-fold detail rows
 
     @ViewBuilder
@@ -1581,7 +1631,10 @@ struct PersistentVehicleSheet: View {
                         to: appSettings.preferredDistanceUnit
                     )
                 )
-                if let battery12V = bbVehicle.battery12V, battery12V >= 0, battery12V <= 100 {
+                if bbVehicle.isChinaKia, let soc = bbVehicle.cabinStatus?.kiaRawSOC {
+                    DetailRow(icon: "carbattery", label: KiaVehicleReading.rawBatteryLabel, value: String(soc))
+                }
+                if !bbVehicle.isChinaKia, let battery12V = bbVehicle.battery12V, battery12V >= 0, battery12V <= 100 {
                     DetailRow(
                         icon: "batteryblock",
                         label: "12V 电瓶",
@@ -1597,17 +1650,17 @@ struct PersistentVehicleSheet: View {
                         icon: doorOpen.anyOpen ? "exclamationmark.triangle" : "lock",
                         label: "车门",
                         value: doorStatus.text,
-                        valueColor: doorStatus.isOpen ? DSColor.warning : DSColor.success
+                        valueColor: doorStatus.isOpen ? DSColor.warning : DSColor.textSecondary
                     )
                 }
-                let hood = bbVehicle.hoodOpen ?? false
-                let trunk = bbVehicle.trunkOpen ?? false
-                DetailRow(
+                if let hood = bbVehicle.hoodOpen, let trunk = bbVehicle.trunkOpen {
+                    DetailRow(
                     icon: hood || trunk ? "exclamationmark.triangle" : "car.side",
                     label: "引擎盖 / 后备箱",
                     value: hoodTrunkText(hood: hood, trunk: trunk),
-                    valueColor: (hood || trunk) ? DSColor.warning : DSColor.success
-                )
+                    valueColor: (hood || trunk) ? DSColor.warning : DSColor.textSecondary
+                    )
+                }
                 if let tirePressure = bbVehicle.tirePressureWarning {
                     DetailRow(
                         icon: tirePressure.hasWarning ? "exclamationmark.tirepressure" : "tirepressure",
@@ -1621,136 +1674,6 @@ struct PersistentVehicleSheet: View {
         }
     }
 
-    // MARK: - Action tiles
-
-    /// The vehicle's secondary actions, as tiles between the controls and
-    /// the detail rows (see `SheetActionGrid`): navigation, trip history,
-    /// surround view, the charging and climate settings, and the info
-    /// sheets. Actions a vehicle doesn't support are simply left out.
-    @ViewBuilder
-    private var actionTiles: some View {
-        SheetActionGrid {
-            if let location = safeLocation {
-                navigateTile(to: location)
-            }
-
-            if bbVehicle.fuelType.hasElectricCapability,
-               bbVehicle.account?.supportedEVTripTypes.contains(.summary) == true {
-                actionTile("行程历史", systemImage: "chart.line.uptrend.xyaxis") {
-                    sheetPresentation.show(.tripDetails(vehicle: bbVehicle))
-                }
-            }
-
-            if bbVehicle.showsSurroundView {
-                actionTile("全景影像", systemImage: "camera.viewfinder") {
-                    sheetPresentation.show(.surroundView(vehicle: bbVehicle))
-                }
-            }
-
-            // Settings behind the controls above, in the controls'
-            // order. Each is also in its row's menu (the charging and
-            // climate rows); here they can be found without knowing
-            // those rows open one. Charge limits only for a
-            // vehicle that charges — the same rule as Vehicle Info's
-            // EV Settings.
-            if bbVehicle.fuelType.hasElectricCapability {
-                actionTile("充电上限", systemImage: "battery.100percent") {
-                    sheetPresentation.show(.chargeLimitSettings(vehicle: bbVehicle))
-                }
-            }
-
-            if bbVehicle.showsChargingSchedule {
-                actionTile("充电计划", systemImage: "calendar.badge.clock") {
-                    sheetPresentation.show(.chargingSchedule(vehicle: bbVehicle))
-                }
-            }
-
-            actionTile("启动引擎", systemImage: "power") {
-                // 走完整流程：忙碌态 + 进度文案 + 轮询确认 + 错误提示
-                Task { await toggleClimate(start: true) }
-            }
-
-            actionTile("关闭引擎", systemImage: "poweroff") {
-                Task { await toggleClimate(start: false) }
-            }
-
-            if let engineFeedback {
-                HStack(spacing: 6) {
-                    Image(systemName: engineFeedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(engineFeedbackIsError ? .orange : .green)
-                    Text(engineFeedback)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 4)
-                .transition(.opacity)
-            }
-
-            actionTile("空调设定", systemImage: "fan") {
-                sheetPresentation.show(.climateSettings(vehicle: bbVehicle))
-            }
-
-            actionTile("车况", systemImage: "gauge.with.dots.needle.67percent") {
-                sheetPresentation.show(.vehicleStatus(vehicle: bbVehicle))
-            }
-
-            actionTile("Auto Care", systemImage: "stethoscope") {
-                sheetPresentation.show(.autoCare(vehicle: bbVehicle))
-            }
-
-            actionTile("用户设定", systemImage: "slider.horizontal.3") {
-                sheetPresentation.show(.userSettings(vehicle: bbVehicle))
-            }
-
-            actionTile("预约启动", systemImage: "clock.badge.checkmark") {
-                sheetPresentation.show(.engineReservation(vehicle: bbVehicle))
-            }
-
-            actionTile("更多", systemImage: "ellipsis.circle") {
-                sheetPresentation.show(.more(vehicle: bbVehicle))
-            }
-
-            actionTile("车辆信息", systemImage: "car.fill") {
-                sheetPresentation.show(.vehicleInfo(vehicle: bbVehicle))
-            }
-
-            if let account = bbVehicle.account {
-                actionTile("账号信息", systemImage: "person.circle") {
-                    sheetPresentation.show(.accountInfo(account: account))
-                }
-
-                if AppSettings.shared.debugModeEnabled {
-                    actionTile("网络日志", systemImage: "network") {
-                        sheetPresentation.show(.httpLogs(account: account))
-                    }
-                }
-
-                if account.brandEnum == .fake {
-                    actionTile("配置车辆", systemImage: "gearshape.fill") {
-                        sheetPresentation.show(.vehicleConfiguration(vehicle: bbVehicle))
-                    }
-                }
-            }
-        }
-    }
-
-    /// A tile that opens one of the per-vehicle sheets.
-    private func actionTile(
-        _ title: String,
-        systemImage: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            SheetActionTile(
-                title: title,
-                systemImage: systemImage,
-                tint: bbVehicle.primaryColor
-            )
-        }
-        .buttonStyle(SheetActionButtonStyle())
-    }
 
     /// "Navigate to Vehicle" — hands off to a maps app. With more than
     /// one maps app to choose from, tapping the tile offers them in a
@@ -1794,34 +1717,6 @@ struct PersistentVehicleSheet: View {
 
     // MARK: - Action menus (long-press on section circular button)
 
-    @ViewBuilder
-    private func chargingMenuContent(isCharging: Bool) -> some View {
-        // BOTH actions always available — server state can lag
-        // real-world charging state, so the user should always be
-        // able to fire either command.
-        Button {
-            Task { await toggleCharging(start: true) }
-        } label: {
-            Label("开始充电", systemImage: "bolt.fill")
-        }
-        Button {
-            Task { await toggleCharging(start: false) }
-        } label: {
-            Label("停止充电", systemImage: "bolt.slash")
-        }
-        Button {
-            sheetPresentation.show(.chargeLimitSettings(vehicle: bbVehicle))
-        } label: {
-            Label("充电上限", systemImage: "battery.100percent")
-        }
-        if bbVehicle.showsChargingSchedule {
-            Button {
-                sheetPresentation.show(.chargingSchedule(vehicle: bbVehicle))
-            } label: {
-                Label("充电计划", systemImage: "calendar.badge.clock")
-            }
-        }
-    }
 
     @ViewBuilder
     private func climateMenuContent(isClimateOn: Bool) -> some View {
@@ -1865,10 +1760,6 @@ struct PersistentVehicleSheet: View {
 
     // MARK: - Safe accessors
 
-    private var safeEvStatus: VehicleStatus.EVStatus? {
-        guard bbVehicle.modelContext != nil else { return nil }
-        return bbVehicle.evStatus
-    }
 
     private var safeGasRange: VehicleStatus.FuelRange? {
         guard bbVehicle.modelContext != nil else { return nil }
@@ -1882,45 +1773,57 @@ struct PersistentVehicleSheet: View {
 
     // MARK: - Refresh action
 
-    private func refreshStatus(forceCacheBypass: Bool = false) async {
-        await MainActor.run {
-            isRefreshing = true
-            showRefreshSuccess = false
-            errorMessage = nil
-            lastActionError = nil
-            lastAPIError = nil
+    private var knownLockState: Bool? {
+        switch bbVehicle.lockStatus {
+        case .locked: true
+        case .unlocked: false
+        case .unknown, nil: nil
         }
+    }
+
+    private func refreshCaption(at date: Date) -> String {
+        let refresh = VehicleRefreshCoordinator.shared
+        if refresh.connected == false { return "网络未连接" }
+        if let error = refresh.state(for: bbVehicle).error {
+            if error.requiresChinaPINSetup { return bbVehicle.account?.pin.isEmpty == true ? "请设置远程控制 PIN" : "请刷新车况" }
+            return "刷新失败"
+        }
+        if bbVehicle.isChinaKia {
+            if let report = bbVehicle.syncDate { return "最后更新 " + formatLastUpdated(report) }
+            if let fetched = bbVehicle.lastSuccessfulStatusFetch { return "查询 " + formatLastUpdated(fetched) }
+            return "点击刷新车况"
+        }
+        if let report = bbVehicle.syncDate {
+            let prefix = refresh.isStale(bbVehicle, now: date) ? "待更新 · 上报 " : "上报 "
+            return prefix + formatLastUpdated(report)
+        }
+        if let fetched = bbVehicle.lastSuccessfulStatusFetch {
+            return refresh.isStale(bbVehicle, now: date) ? "车辆数据待更新" : "查询 " + formatLastUpdated(fetched)
+        }
+        return "等待车辆数据"
+    }
+
+    private func refreshStatus(forceCacheBypass: Bool = false) async {
         do {
-            guard let account = bbVehicle.account else {
-                throw APIError(message: "Account not found for vehicle")
-            }
-            // 强制刷新时先唤醒车辆（官方同样在拉状态前 prewakeup；失败不阻断）
-            if forceCacheBypass, account.brandEnum == .kia, account.regionEnum == .china {
-                await account.chinaPrewakeup(vin: bbVehicle.vin)
-            }
-            try await account.fetchAndUpdateVehicleStatus(
-                for: bbVehicle,
-                modelContext: modelContext,
-                cached: !forceCacheBypass,
-                forceVehicleListRefresh: forceCacheBypass
+            let refreshed = try await VehicleRefreshCoordinator.shared.refresh(
+                bbVehicle, context: modelContext, reason: forceCacheBypass ? .manualRefresh : .homePageVisible
             )
-            await MainActor.run {
-                isRefreshing = false
-                showRefreshSuccess = true
-                WidgetCenter.shared.reloadAllTimelines()
-                onSuccessfulRefresh?()
-                Task {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    await MainActor.run { showRefreshSuccess = false }
+            if refreshed != nil, forceCacheBypass {
+                weatherManager.refresh(account: bbVehicle.account, vehicle: bbVehicle)
+                if bbVehicle.isChinaKia, let account = bbVehicle.account {
+                    // Only this explicit gesture may revalidate the 24-hour profile cache.
+                    _ = try? await account.fetchChinaVehicleProfile(vin: bbVehicle.vin, modelContext: modelContext)
                 }
             }
-        } catch {
-            await MainActor.run {
-                isRefreshing = false
-                showRefreshSuccess = false
-                guard !(error is CancellationError) else { return }
-                handleError(error, action: "Refresh \(bbVehicle.displayName)")
+            if refreshed != nil, lastActionError?.action == "刷新车辆状态" {
+                errorMessage = nil
+                lastAPIError = nil
+                lastActionError = nil
             }
+            onSuccessfulRefresh?()
+        } catch {
+            guard forceCacheBypass, !(error is CancellationError) else { return }
+            handleError(error, action: "刷新车辆状态")
         }
     }
 
@@ -1942,6 +1845,7 @@ struct PersistentVehicleSheet: View {
             } else {
                 try await account.unlockVehicle(bbVehicle, modelContext: context)
             }
+            if bbVehicle.isChinaKia { return }
             let target: VehicleStatus.LockStatus = targetLocked ? .locked : .unlocked
             try await bbVehicle.waitForStatusChange(
                 modelContext: context,
@@ -1955,44 +1859,6 @@ struct PersistentVehicleSheet: View {
         }
     }
 
-    // MARK: - Charging start / stop action
-
-    @MainActor
-    private func toggleCharging(start: Bool) async {
-        guard let account = bbVehicle.account else { return }
-        isChargingBusy = true
-        chargingStatusText = start ? "正在开始充电…" : "正在停止充电…"
-        defer {
-            isChargingBusy = false
-            chargingStatusText = nil
-        }
-        let context = modelContext
-        do {
-            if start {
-                try await account.startCharge(bbVehicle, modelContext: context)
-            } else {
-                try await account.stopCharge(bbVehicle, modelContext: context)
-                // Poke status immediately so the Live Activity ends
-                // even if the wait below times out.
-                try? await account.fetchAndUpdateVehicleStatus(
-                    for: bbVehicle, modelContext: context, cached: false
-                )
-            }
-            // Charging state propagates slowest through the backends —
-            // give it a longer window.
-            try await bbVehicle.waitForStatusChange(
-                modelContext: context,
-                condition: { $0.evStatus?.charging == start },
-                statusMessageUpdater: { msg in
-                    Task { @MainActor in chargingStatusText = msg }
-                },
-                maxAttempts: 5,
-                retryDelaySeconds: 15
-            )
-        } catch {
-            handleError(error, action: start ? "Start Charging \(bbVehicle.displayName)" : "Stop Charging \(bbVehicle.displayName)")
-        }
-    }
 
     // MARK: - Climate start / stop action
 
@@ -2022,13 +1888,11 @@ struct PersistentVehicleSheet: View {
                 )
             } else {
                 try await account.stopClimate(bbVehicle, modelContext: context)
-                try? await account.fetchAndUpdateVehicleStatus(
-                    for: bbVehicle, modelContext: context, cached: false
-                )
             }
+            if bbVehicle.isChinaKia { return }
             try await bbVehicle.waitForStatusChange(
                 modelContext: context,
-                condition: { $0.climateStatus.airControlOn == start },
+                condition: { $0.engineOn == start },
                 statusMessageUpdater: { msg in
                     Task { @MainActor in climateStatusText = msg }
                 }
@@ -2037,13 +1901,15 @@ struct PersistentVehicleSheet: View {
                 engineFeedback = start ? "车辆已启动，状态已确认" : "车辆已关闭，状态已确认"
                 engineFeedbackIsError = false
             }
+        } catch is CancellationError {
+            return
         } catch {
             if let apiError = error as? APIError, apiError.errorType == .statusVerificationTimeout {
                 // 命令已被接受，但车机尚未回报：明确告知，不静默
                 await MainActor.run {
                     engineFeedback = start
-                        ? "启动命令已发送，车辆暂未回报状态（可稍后下拉刷新确认）"
-                        : "关闭命令已发送，车辆暂未回报状态（可稍后下拉刷新确认）"
+                        ? "启动命令已发送，车辆暂未确认，稍后将自动刷新车况"
+                        : "关闭命令已发送，车辆暂未确认，稍后将自动刷新车况"
                     engineFeedbackIsError = false
                 }
                 return
@@ -2062,10 +1928,24 @@ struct PersistentVehicleSheet: View {
         // The vehicle was removed while the action was under way (see
         // `BBVehicle.liveVehicle()`): nothing to report, its card is going.
         if error is CancellationError { return }
+        if let failure = error as? RemoteControlAuth.Failure {
+            showQuickCommandNotice("指令未发送", message: failure.localizedDescription)
+            return
+        }
+        if (error as? APIError)?.requiresChinaPINSetup == true {
+            errorMessage = nil
+            lastActionError = nil
+            lastAPIError = nil
+            needsPIN = true
+            return
+        }
         // Verification timeout is NOT a failure — the command was accepted
         // and usually completes; the backend just hasn't reflected it yet
         // (issue #83). No red banner: the next status refresh settles it.
         if let apiError = error as? APIError, apiError.errorType == .statusVerificationTimeout {
+            if bbVehicle.isChinaKia {
+                showQuickCommandNotice("命令已发送", message: "请稍后手动刷新车况。")
+            }
             BBLogger.info(.app, "\(action): command sent, confirmation pending")
             return
         }
@@ -2139,8 +2019,11 @@ struct PersistentVehicleSheet: View {
     }
 
     private func friendlyGeneralMessage(for error: APIError, action: String) -> String {
-        if error.message.contains("timeout") || error.message.contains("timed out") {
-            return "Vehicle not responding — try again later"
+        if bbVehicle.isChinaKia, let code = error.code, code >= 400 {
+            return error.message
+        }
+        if error.code == URLError.timedOut.rawValue || error.message.contains("timeout") || error.message.contains("timed out") {
+            return action == "刷新车辆状态" ? "未能获取最新车况，请稍后刷新。" : "未收到操作结果，请先确认车辆状态。"
         }
         if error.message.lowercased().contains("network") {
             return "Network connection issue — check your internet"
@@ -2188,19 +2071,6 @@ struct PersistentVehicleSheet: View {
     }
 
     // MARK: - Formatters
-
-    /// SF Symbol name for the EV row's battery icon. SF Symbols
-    /// only ships battery icons at the 0/25/50/75/100 stops, so
-    /// we pick the closest bucket to the actual percentage.
-    private func batterySymbol(for percentage: Double) -> String {
-        switch percentage {
-        case ..<12.5:  return "battery.0percent"
-        case ..<37.5:  return "battery.25percent"
-        case ..<62.5:  return "battery.50percent"
-        case ..<87.5:  return "battery.75percent"
-        default:       return "battery.100percent"
-        }
-    }
 
     private func doorStatusText(doorOpen: VehicleStatus.DoorStatus) -> (text: String, isOpen: Bool) {
         let entries: [(String, Bool)] = [
@@ -2304,9 +2174,7 @@ private enum SheetLayout {
 }
 
 /// Stand-in for the tallest stack of main controls any vehicle can
-/// show: a plug-in hybrid (gas + EV rows) in the middle of a charge
-/// (the EV row's thick charging bar). Never drawn —
-/// `VehicleSheetPager` lays it out hidden and sizes EVERY collapsed
+/// `VehicleHomeContainer` lays it out hidden and sizes EVERY collapsed
 /// card from it, so the collapsed height is the same whatever the
 /// vehicle and still fits any vehicle's controls. Built from the same
 /// row views as the real thing so fonts and Dynamic Type can't pull
@@ -2341,13 +2209,13 @@ private struct ControlsSizingTemplate: View {
                 ]
             )
             VehicleMetricCards(metrics: [
-                VehicleMetric(id: "range", title: "续航", value: "9999", unit: "km", caption: "纯电续航", progress: nil),
-                VehicleMetric(id: "charge", title: "电量", value: "100", unit: "%", caption: "电池余量", progress: 100),
+                VehicleMetric(id: "range", title: "续航", value: "9999", unit: "km", caption: "燃油续航", progress: nil),
+                VehicleMetric(id: "fuel", title: "油量", value: "100", unit: "%", caption: "燃油余量", progress: 100),
             ])
             QuickActionGrid(actions: [
                 QuickAction(id: "lock", title: "解锁", systemImage: "lock.open.fill") {},
                 QuickAction(id: "climate", title: "关空调", systemImage: "fan.slash") {},
-                QuickAction(id: "charge", title: "停止充电", systemImage: "bolt.slash.fill") {},
+                QuickAction(id: "flash", title: "闪灯", systemImage: "headlight.high.beam.fill") {},
                 QuickAction(id: "navigate", title: "导航", systemImage: "location.fill") {},
             ])
         }
@@ -2393,12 +2261,13 @@ private struct HeaderBackdrop: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        Rectangle()
-            .fill(
-                isOpaque
-                    ? AnyShapeStyle(Color(uiColor: .sheetBackground))
-                    : AnyShapeStyle(.regularMaterial)
-            )
+        Group {
+            if isOpaque {
+                Color(uiColor: .sheetBackground)
+            } else {
+                Color.clear.glassEffect(.regular, in: .rect)
+            }
+        }
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(Color(uiColor: .separator))
@@ -2571,10 +2440,7 @@ private struct SheetActionTile: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // A fixed fill rather than `.fill.quaternary`, which resolves
-        // against the foreground style, and comes out lighter inside a
-        // `Menu` label (the navigate tile's, with several maps apps).
-        .background(DSColor.surfaceElevated, in: Self.shape)
+        .glassEffect(.regular.interactive(), in: Self.shape)
         .contentShape(Self.shape)
     }
 
@@ -2927,9 +2793,12 @@ private struct SheetChrome<S: Shape>: ViewModifier {
 /// content, it finds the scroll view above it when it joins the window
 /// and on every update, and writes the setting only when it isn't
 /// already set, so it costs nothing afterwards. There is no SwiftUI
-/// modifier for this; see `VehicleSheetPager.statusBarGap` for why the
+/// modifier for this; see `VehicleHomeContainer.statusBarGap` for why the
 /// card needs it.
 private final class ScrollViewInsetSentinel: UIView {
+    #if DEBUG
+    private var ranEdgeCheck = false
+    #endif
     struct View: UIViewRepresentable {
         func makeUIView(context: Context) -> ScrollViewInsetSentinel {
             let view = ScrollViewInsetSentinel()
@@ -2953,8 +2822,126 @@ private final class ScrollViewInsetSentinel: UIView {
             view = current.superview
         }
         guard let scrollView = view as? UIScrollView else { return }
-        guard scrollView.contentInsetAdjustmentBehavior != .never else { return }
-        scrollView.contentInsetAdjustmentBehavior = .never
+        #if DEBUG
+        if !ranEdgeCheck && ProcessInfo.processInfo.arguments.contains("-VehicleHomeBottom") {
+            ranEdgeCheck = true
+            Task { @MainActor [weak scrollView] in
+                try? await Task.sleep(for: .seconds(4))
+                guard let scrollView, scrollView.window != nil, !scrollView.isDragging else { return }
+                let end = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+                scrollView.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+                if ProcessInfo.processInfo.arguments.contains("-VehicleEdgeCheck") {
+                    for extra in [0, 190, 20, 260, 0, 260, 0, 190, 0] {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard scrollView.window != nil, !scrollView.isTracking else { return }
+                        scrollView.setContentOffset(CGPoint(x: 0, y: end + CGFloat(extra)), animated: false)
+                    }
+                }
+            }
+        }
+        #endif
+        if scrollView.contentInsetAdjustmentBehavior != .never {
+            scrollView.contentInsetAdjustmentBehavior = .never
+        }
+    }
+}
+
+/// Attached to the page's vertical scroll view, outside the horizontal pager.
+private struct ConsolePanAttachment: UIViewRepresentable {
+    var ownsVerticalPan: Bool
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat, Bool) -> Void
+
+    func makeUIView(context: Context) -> PanAnchor { PanAnchor() }
+
+    func updateUIView(_ view: PanAnchor, context: Context) {
+        view.configuration = self
+        view.attachToScrollView()
+    }
+
+    static func dismantleUIView(_ view: PanAnchor, coordinator: ()) {
+        view.detach()
+    }
+
+    final class PanAnchor: UIView, UIGestureRecognizerDelegate {
+        var configuration: ConsolePanAttachment?
+        private weak var scrollView: UIScrollView?
+        private var previousScrollTouchLimit: Int?
+        private var isVertical = false
+        private lazy var pan: UIPanGestureRecognizer = {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { detach() } else { attachToScrollView() }
+        }
+
+        func attachToScrollView() {
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) {
+                ancestor = view.superview
+            }
+            guard let scroll = ancestor as? UIScrollView, scroll !== scrollView else { return }
+            detach()
+            scrollView = scroll
+            // The scroll view and pull gesture both consume one-finger pans.
+            // Leave two-finger input to the car camera inside its viewport.
+            previousScrollTouchLimit = scroll.panGestureRecognizer.maximumNumberOfTouches
+            scroll.panGestureRecognizer.maximumNumberOfTouches = 1
+            isUserInteractionEnabled = false
+            scroll.addGestureRecognizer(pan)
+            scroll.panGestureRecognizer.require(toFail: pan)
+        }
+
+        func detach() {
+            if let scrollView, let previousScrollTouchLimit {
+                scrollView.panGestureRecognizer.maximumNumberOfTouches = previousScrollTouchLimit
+            }
+            previousScrollTouchLimit = nil
+            scrollView?.removeGestureRecognizer(pan)
+            scrollView = nil
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let scrollView, let configuration else { return false }
+            let velocity = pan.velocity(in: scrollView)
+            isVertical = abs(velocity.y) > abs(velocity.x) * 1.15
+            // Keep the outer scroll at the top even during diagonal gestures
+            // in the open console. The inner pager handles horizontal motion.
+            if configuration.ownsVerticalPan { return true }
+            guard isVertical else { return false }
+            // Like pull to refresh, this applies anywhere in the page when
+            // its vertical scroll is already at the top.
+            let topOffset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            return velocity.y > 0 && abs(topOffset) <= 1
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            // The horizontal pager may be tracking this touch. The page's
+            // vertical pan must instead wait for the direction decision.
+            other is UIPanGestureRecognizer && other !== scrollView?.panGestureRecognizer
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard isVertical, let scrollView else { return }
+            let translation = pan.translation(in: scrollView).y
+            switch pan.state {
+            case .began, .changed:
+                configuration?.onChanged(translation)
+            case .ended, .cancelled:
+                configuration?.onEnded(translation, pan.velocity(in: scrollView).y, pan.state == .cancelled)
+            default:
+                break
+            }
+        }
     }
 }
 
@@ -2980,7 +2967,7 @@ private struct BoxedScrollPosition: ViewModifier {
 }
 
 /// The cards' live inner-ScrollView offsets, per VIN, which
-/// `VehicleSheetPager` turns into their heights. An object the cards
+/// `VehicleHomeContainer` turns into their heights. An object the cards
 /// report into rather than a binding to the pager's state: a binding
 /// into state that changes every frame counts as changed for every
 /// card, and would redraw the cards that aren't moving along with the
@@ -3677,26 +3664,14 @@ private struct ControlsHeightPreferenceKey: PreferenceKey {
 /// stops the expanded card there: a vehicle whose content fits on screen
 /// gets a card just tall enough for it, not one that runs on to the top
 /// of the window with nothing in it.
-private struct ContentHeightPreferenceKey: PreferenceKey {
+private struct HeroHeaderHeightPreferenceKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
 }
 
-/// PreferenceKey reporting the height taken up by the optional error
-/// card above the main card (its outer height, including the gap
-/// below it). The pager adds the selected card's to its ScrollView
-/// frame so the error card fits without being clipped. Reports 0
-/// when no error is present.
-///
-/// Crucially, this measures ONLY the error card itself — NOT the
-/// total page including the main card. The main card's height
-/// changes every frame during a drag, so measuring the whole page
-/// would cascade `cardHeight` → measurement → pager height →
-/// re-layout per drag tick, producing visible judder. Measuring
-/// just the (drag-independent) error overhead breaks that loop.
-private struct ErrorOverheadPreferenceKey: PreferenceKey {
+private struct ContentHeightPreferenceKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
@@ -3724,7 +3699,7 @@ private extension Dictionary where Value: Hashable {
 /// height and bottom-anchors it inside an outer VStack — so the
 /// ScrollView only intercepts touches in the actual card area and
 /// touches above pass through to the map underneath.
-struct VehicleSheetPager: View {
+struct VehicleHomeContainer: View {
     let bbVehicles: [BBVehicle]
     @Binding var selectedVehicleIndex: Int
     let onSuccessfulRefresh: (() -> Void)?
@@ -3742,6 +3717,7 @@ struct VehicleSheetPager: View {
     /// keeps clear of them by hand (see `body`), so its own geometry
     /// reports none.
     let safeAreaInsets: EdgeInsets
+    let systemBottomInset: CGFloat
     /// The part of the map the sheet covers, so `MainView` can inset
     /// the map's safe area and MapKit centers the vehicle marker clear
     /// of the card (see `sheetInsets(geo:)`). Normally a bottom inset:
@@ -3754,17 +3730,11 @@ struct VehicleSheetPager: View {
     /// frame clears the card horizontally (see `markerClearsSheet`),
     /// all zero and the marker is centered in the frame.
     @Binding var mapInsets: MapSheetInsets
-    /// True while a card stands over the settings button in the
-    /// toolbar's trailing corner, so `MainView` can fade the button
-    /// out: the card's rounded corner would otherwise leave a slice of
-    /// it showing, out of reach behind the sheet.
-    @Binding var coversToolbar: Bool
-    /// True while a card stands over the map's recenter button, which
-    /// hangs under the settings button (`recenterButtonDrop` lower).
+    /// True while a card stands over the map's recenter button.
     @Binding var coversRecenterButton: Bool
     /// Whether a card can rise over the toolbar's trailing item at all
     /// in this window (see `cardsCanCoverToolbar(geo:)`). Where it
-    /// can't, `MainView` leaves the settings button in the toolbar.
+    /// can't, `MainView` leaves the recenter button in the toolbar.
     @Binding var canCoverToolbar: Bool
 
     /// Per-VIN detent state — each vehicle remembers whether the
@@ -3792,12 +3762,6 @@ struct VehicleSheetPager: View {
     /// Per-VIN live inner-ScrollView offset, reported by each card.
     /// Drives each card's height (see `cardLayout(for:geo:)`).
     @State private var scrollOffsets = SheetScrollOffsets()
-    /// Per-VIN error-card overhead (errorCardView outer height,
-    /// including the gap under it). Stable measurement — doesn't
-    /// change with `cardHeight` during drags. The pager adds the
-    /// selected card's to its frame so the error card fits above the
-    /// main card without clipping.
-    @State private var errorOverheads: [String: CGFloat] = [:]
     /// Per-VIN controls-section height (header + ranges + lock +
     /// climate, measured by `ControlsHeightPreferenceKey`). Only a
     /// floor under `collapsedCardHeight`.
@@ -3809,10 +3773,6 @@ struct VehicleSheetPager: View {
     /// section any vehicle can have — which sets the collapsed height
     /// of every card.
     @State private var templateControlsHeight: CGFloat = 0
-    /// True while a swipe has the pager between pages (dragging or
-    /// settling).
-    @State private var isPaging = false
-
     /// Floor for the collapsed detent — used until the controls
     /// measurements arrive on first render so the card doesn't
     /// briefly flash at 0 height.
@@ -3848,15 +3808,12 @@ struct VehicleSheetPager: View {
     /// How near the top of the window the top edge of a card bouncing
     /// at its expanded detent may come.
     private let bounceMargin: CGFloat = 8
-    /// Size of the corner of the window the settings button lives in,
+    /// Size of the corner of the window the recenter button lives in,
     /// measured from the top of the safe area and from the trailing
     /// edge. A card whose top comes within this of its highest
     /// position, in a pager that reaches this close to the trailing
     /// edge, is over the button.
     private let toolbarItemReach = CGSize(width: 64, height: 64)
-    /// How much further down than the settings button the recenter
-    /// button under it ends: its own height and the gap between them.
-    private let recenterButtonDrop: CGFloat = 52
     /// Widest the pager (and therefore each card) will grow. Below
     /// this the card fills the window edge-to-edge; above it the
     /// card stops growing and stays pinned to the leading edge,
@@ -3994,7 +3951,7 @@ struct VehicleSheetPager: View {
             // the frame — the pager doesn't clip — which only shows
             // mid-swipe, when it has no need to be touchable.
             let pagerHeight = currentVin.map {
-                cardLayout(for: $0, geo: geo).top + (errorOverheads[$0] ?? 0)
+                cardLayout(for: $0, geo: geo).top
             } ?? 0
             // Hold the last reported insets while `geo` is degenerate
             // (the zero-height first layout pass) instead of reporting
@@ -4003,12 +3960,11 @@ struct VehicleSheetPager: View {
             let insets = areaHeight(geo: geo) < collapsedHeightFloor
                 ? mapInsets
                 : sheetInsets(geo: geo)
-            let coversToolbarNow = cardsCoverToolbar(geo: geo)
-            let coversRecenterButtonNow = cardsCoverToolbar(geo: geo, drop: recenterButtonDrop)
+            let coversRecenterButtonNow = cardsCoverToolbar(geo: geo)
             let canCoverToolbarNow = cardsCanCoverToolbar(geo: geo)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                pagerScrollView(geo: geo, pageWidth: pageWidth(geo: geo), height: pagerHeight)
+                selectedVehiclePage(geo: geo, pageWidth: pageWidth(geo: geo), height: pagerHeight)
                     // Cap the pager width so the cards don't stretch
                     // across a wide window. Explicit width (not
                     // `maxWidth`) so it resolves in the same layout
@@ -4055,12 +4011,6 @@ struct VehicleSheetPager: View {
                     }
                 } else {
                     mapInsets = new
-                }
-            }
-            .onChange(of: coversToolbarNow, initial: true) { _, new in
-                guard coversToolbar != new else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    coversToolbar = new
                 }
             }
             .onChange(of: coversRecenterButtonNow, initial: true) { _, new in
@@ -4174,7 +4124,7 @@ struct VehicleSheetPager: View {
     /// state the user left them in.
     private func cardLayout(for vin: String, geo: GeometryProxy) -> CardLayout {
         // The highest the card's top edge may go: the bottom of the
-        // status bar, less the room an error card needs above it.
+        // status bar.
         // `geo.size.height` can be 0 (or briefly tiny) on the first
         // GeometryReader pass before layout completes; without the
         // `max(0, …)` clamps a negative height would reach
@@ -4182,7 +4132,7 @@ struct VehicleSheetPager: View {
         // (negative or non-finite)" runtime warnings.
         let ceiling = max(
             0,
-            areaHeight(geo: geo) - topClearance(geo: geo) - (errorOverheads[vin] ?? 0)
+            areaHeight(geo: geo) - topClearance(geo: geo)
         )
         // The card always rests as a full page: from the bottom of the
         // status bar to the bottom edge of the window. There is no
@@ -4217,7 +4167,9 @@ struct VehicleSheetPager: View {
         // where it shows instead — or, dying away, as well.
         let flight = scrollOffsets.flight(for: vin)
         var past = flight?.past ?? 0
-        if flight?.replacesScroll != true {
+        // The full-page home has no expandable card. Keep its outer frame
+        // fixed during top-edge bounce; only UIScrollView moves the content.
+        if travel > 0, flight?.replacesScroll != true {
             if scrolled < 0 {
                 past += SheetSnap.dip(for: scrolled)
             } else if contentFits, scrolled > travel {
@@ -4272,45 +4224,37 @@ struct VehicleSheetPager: View {
         cardLayout(for: vin, geo: geo).travel <= 0 || scrollOffsets[vin] <= 0.5
     }
 
-    /// Whether a card on screen stands over the settings button: the
+    /// Whether a card on screen stands over the recenter button: the
     /// selected card — or, mid-swipe, any card, since a neighbour is
     /// then sliding in under the button too — risen to within reach of
     /// the top of the window, in a pager that can get under the button.
     /// Only cards that can come back down count; one stuck at full
     /// height in a tiny window must not take the button away for good.
-    ///
-    /// `drop` asks the same of a button hanging that much lower than the
-    /// settings button, which a rising card reaches sooner.
-    private func cardsCoverToolbar(geo: GeometryProxy, drop: CGFloat = 0) -> Bool {
+    private func cardsCoverToolbar(geo: GeometryProxy) -> Bool {
         guard cardsCanCoverToolbar(geo: geo) else { return false }
         return bbVehicles.contains { vehicle in
-            guard isPaging || vehicle.vin == currentVin else { return false }
+            guard vehicle.vin == currentVin else { return false }
             let layout = cardLayout(for: vehicle.vin, geo: geo)
-            return layout.travel > 0 && layout.headroom < toolbarItemReach.height + drop
+            return layout.travel > 0 && layout.headroom < toolbarItemReach.height
         }
     }
 
-    /// Instant (non-animated) scroll to the selected page.
-    private func resnap(_ proxy: ScrollViewProxy) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            proxy.scrollTo(selectedVehicleIndex, anchor: .leading)
-        }
-    }
-
-    /// One card per vehicle, laid out side by side at `pageWidth`.
+    /// Only the selected vehicle is mounted. Vehicle switching is an
+    /// explicit button action, so it cannot compete with vertical drags.
     @ViewBuilder
-    private func cardsRow(geo: GeometryProxy, pageWidth: CGFloat) -> some View {
+    private func selectedVehicleContent(geo: GeometryProxy, pageWidth: CGFloat) -> some View {
         let isWidthCapped = isWidthCapped(geo: geo)
         let fadesNeighbours = showsBesidePager(geo: geo)
         HStack(alignment: .bottom, spacing: 0) {
-            ForEach(Array(bbVehicles.enumerated()), id: \.element.id) { index, vehicle in
+            if bbVehicles.indices.contains(selectedVehicleIndex) {
+                let index = selectedVehicleIndex
+                let vehicle = bbVehicles[index]
                 let layout = cardLayout(for: vehicle.vin, geo: geo)
                 PersistentVehicleSheet(
                     bbVehicle: vehicle,
                     bbVehicles: bbVehicles,
                     selectedIndex: selectedVehicleIndex,
+                    onSelectVehicle: { selectedVehicleIndex = $0 },
                     detent: detentBinding(for: vehicle.vin),
                     cardHeight: layout.cardHeight,
                     edgeInset: layout.edgeInset,
@@ -4326,6 +4270,7 @@ struct VehicleSheetPager: View {
                     // corners anything to merge into.
                     squaresBottomWhenExpanded: fadesNeighbours || safeAreaInsets.bottom == 0,
                     bottomSafeAreaInset: safeAreaInsets.bottom,
+                    systemBottomInset: systemBottomInset,
                     topSafeAreaInset: safeAreaInsets.top,
                     scrollOffsets: scrollOffsets,
                     bounceRoom: layout.bounceRoom,
@@ -4335,20 +4280,6 @@ struct VehicleSheetPager: View {
                     sheetPresentation: sheetPresentation
                 )
                 .frame(width: pageWidth)
-                .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                    // `phase.value` runs -1 (one page left)
-                    // → 0 (on page) → 1 (one page right).
-                    content
-                        .opacity(fadesNeighbours ? 1 - abs(phase.value) : 1)
-                }
-                .onPreferenceChange(ErrorOverheadPreferenceKey.self) { value in
-                    guard value.isFinite else { return }
-                    let rounded = (value * 2).rounded() / 2
-                    let vin = vehicle.vin
-                    if abs((errorOverheads[vin] ?? 0) - rounded) > 0.5 {
-                        errorOverheads[vin] = rounded
-                    }
-                }
                 // The content and controls heights are taken only while the
                 // card rests at a detent — see `restsAtDetent(_:geo:)`.
                 .onPreferenceChange(ContentHeightPreferenceKey.self) { value in
@@ -4368,122 +4299,17 @@ struct VehicleSheetPager: View {
                           restsCollapsed(vin, geo: geo) else { return }
                     controlsHeights[vin] = rounded
                 }
-                .id(index)
             }
         }
     }
 
     @ViewBuilder
-    private func pagerScrollView(
+    private func selectedVehiclePage(
         geo: GeometryProxy,
         pageWidth: CGFloat,
         height: CGFloat
     ) -> some View {
-        // ScrollViewReader (+ `.onScrollPhaseChange` for sync)
-        // instead of `.scrollPosition(id:)`. The latter's
-        // bidirectional binding was interacting badly with the
-        // cards' vertical scrolling, causing pages to commit
-        // between snap targets. Decoupling read (phase change →
-        // index) from write (selection change → scrollTo) breaks
-        // that loop.
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                // Bottom-align cards in the HStack. Default HStack
-                // alignment is vertical center, which means when one
-                // card has an error overhead and another doesn't, the
-                // shorter card's bottom shifts up by half the
-                // difference — and during a vertical drag (when
-                // `cardHeight` and the HStack's max child height
-                // change), that center can micro-shift, producing
-                // the 1–2pt up/down judder. Bottom alignment pins
-                // each card's bottom to the HStack's bottom, so
-                // resize only moves the top edge.
-                // Wherever the window shows past the pager's edge (a
-                // width-capped card floating over open map, or a strip
-                // outside the safe area — `showsBesidePager`), a sliding
-                // card with clipping would materialize at a hard edge.
-                // Instead the pager is unclipped (see
-                // `scrollClipDisabled` below) and each card fades up as
-                // it slides in — a page away it's invisible, on-page
-                // it's solid. Spanning the window: no fade, the card
-                // enters from the window edge.
-                cardsRow(geo: geo, pageWidth: pageWidth)
-                    .scrollTargetLayout()
-                    // The row is as tall as its tallest card, the
-                    // pager only as tall as the selected one (see
-                    // `body`). Hold the row to the pager's height,
-                    // anchored at the bottom, so every card stays
-                    // seated on the bottom edge and a taller
-                    // neighbour overflows upward.
-                    .frame(height: height, alignment: .bottom)
-            }
-            .scrollTargetBehavior(.paging)
-            // No edge effects — see `statusBarGap`.
-            .scrollEdgeEffectStyle(.none, for: .all)
-            // Don't clip at the pager's bounds: a neighbour taller
-            // than the selected card stands above the pager's frame,
-            // and where the window shows past the pager an incoming
-            // card should slide in over it rather than appear at the
-            // pager's edge. Off-page neighbours are either offscreen
-            // (pager spanning the window) or at opacity 0 (the fade),
-            // so nothing else shows at rest.
-            .scrollClipDisabled()
-            .scrollDisabled(bbVehicles.count <= 1)
-            .onScrollPhaseChange { old, new, context in
-                BBLogger.info(.app, "[SVI] pager scroll phase \(old) → \(new), offsetX=\(context.geometry.contentOffset.x), width=\(context.geometry.containerSize.width)")
-                // Only a swipe counts. A programmatic scroll's
-                // `.animating` can't be trusted to end: `scrollTo` a
-                // page the pager is already on (every settled swipe
-                // triggers one, via `selectedVehicleIndex`) enters it
-                // and never reports `.idle` again.
-                isPaging = new == .interacting || new == .decelerating
-                // Only commit a selection change when the scroll
-                // has fully settled — avoids the mid-drag thrash
-                // that the `.scrollPosition` binding caused.
-                guard new == .idle else { return }
-                let width = context.geometry.containerSize.width
-                guard width > 0 else { return }
-                let index = Int(
-                    (context.geometry.contentOffset.x / width).rounded()
-                )
-                let clamped = max(0, min(bbVehicles.count - 1, index))
-                if clamped != selectedVehicleIndex {
-                    BBLogger.info(.app, "[SVI] pager onScrollPhaseChange setting \(selectedVehicleIndex) → \(clamped)")
-                    selectedVehicleIndex = clamped
-                    // Detent is per-VIN now (see `detents`) — no
-                    // reset on swipe. Each vehicle keeps whatever
-                    // expanded/collapsed state the user last gave it.
-                }
-            }
-            .onChange(of: selectedVehicleIndex) { _, new in
-                withAnimation {
-                    proxy.scrollTo(new, anchor: .leading)
-                }
-            }
-            // The scroll offset is stored in points, so when the
-            // page width changes (window resize, split-view drag,
-            // crossing the width cap) the offset no longer lands on
-            // a page boundary and the card drifts or gets stuck
-            // part-way across. `.paging` only re-snaps after a user
-            // scroll, so re-snap on every width change — instantly,
-            // so the card tracks the resize instead of springing
-            // after it. Keyed on our own `pageWidth` (synchronous
-            // with layout); the scroll-geometry hook below catches
-            // the case where the content size hadn't grown yet when
-            // the first re-snap ran and the offset got clamped.
-            .onChange(of: pageWidth) { _, _ in
-                resnap(proxy)
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.width
-            } action: { old, new in
-                guard old != new, new > 0 else { return }
-                resnap(proxy)
-            }
-            .onAppear {
-                BBLogger.info(.app, "[SVI] pager .onAppear (idx=\(selectedVehicleIndex), count=\(bbVehicles.count))")
-                proxy.scrollTo(selectedVehicleIndex, anchor: .leading)
-            }
-        }
+        selectedVehicleContent(geo: geo, pageWidth: pageWidth)
+            .frame(height: height, alignment: .bottom)
     }
 }

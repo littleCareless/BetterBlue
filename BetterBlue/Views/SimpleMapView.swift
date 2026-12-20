@@ -409,7 +409,7 @@ struct VehicleMapMarker: View {
                 regId: "REG123",
                 model: "Ioniq 5",
                 accountId: testAccount.id,
-                fuelType: .electric,
+                fuelType: .gas,
                 generation: 3,
                 odometer: Distance(length: 25000, units: .miles)
             ))

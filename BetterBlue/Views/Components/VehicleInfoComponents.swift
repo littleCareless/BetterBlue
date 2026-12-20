@@ -16,34 +16,16 @@ struct VehicleBasicInfoSection: View {
 
     var body: some View {
         Section("基本信息") {
-            HStack {
-                Text("原始名称")
-                Spacer()
-                Text(bbVehicle.model)
-                    .foregroundColor(.secondary)
+            DSInfoRow("原始名称", value: bbVehicle.model, symbol: "car.side")
+            if let account = bbVehicle.account {
+                DSInfoRow("品牌", value: account.brandEnum.displayName, symbol: "car.side")
             }
-
-            HStack {
-                Text("品牌")
-                Spacer()
-                if let account = bbVehicle.account {
-                    Text(account.brandEnum.displayName)
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            HStack {
-                Text("VIN")
-                Spacer()
-                Text(bbVehicle.vin)
-                    .foregroundColor(.secondary)
-                    .font(.caption)
-            }
+            DSInfoRow("车架号", value: bbVehicle.vin, symbol: "doc.on.doc")
             .contentShape(Rectangle())
             .onTapGesture {
                 copyVINToClipboard()
             }
-            VehicleFuelTypeOverride(bbVehicle: bbVehicle)
+            DSInfoRow("动力类型", value: "燃油")
         }
     }
 
@@ -73,7 +55,6 @@ struct VehicleCustomizationSection: View {
 
     private var hasAnyOverride: Bool {
         bbVehicle.primaryColorName != nil
-            || bbVehicle.chargingColorName != nil
             || bbVehicle.gasColorName != nil
             || bbVehicle.lockColorName != nil
             || bbVehicle.unlockColorName != nil
@@ -83,7 +64,6 @@ struct VehicleCustomizationSection: View {
 
     private func resetAllColors() {
         bbVehicle.primaryColorName = nil
-        bbVehicle.chargingColorName = nil
         bbVehicle.gasColorName = nil
         bbVehicle.lockColorName = nil
         bbVehicle.unlockColorName = nil
@@ -111,13 +91,6 @@ struct VehicleCustomizationSection: View {
             )
 
             colorRow(
-                title: "Charging Color",
-                selection: $bbVehicle.chargingColorName,
-                defaultName: "green",
-                previewStyle: .quickAction(symbol: "bolt.fill")
-            )
-
-            colorRow(
                 title: "Gas Color",
                 selection: $bbVehicle.gasColorName,
                 defaultName: "orange",
@@ -127,14 +100,14 @@ struct VehicleCustomizationSection: View {
             colorRow(
                 title: "Lock Color",
                 selection: $bbVehicle.lockColorName,
-                defaultName: "red",
+                defaultName: "green",
                 previewStyle: .quickAction(symbol: "lock.fill")
             )
 
             colorRow(
                 title: "Unlock Color",
                 selection: $bbVehicle.unlockColorName,
-                defaultName: "green",
+                defaultName: "orange",
                 previewStyle: .quickAction(symbol: "lock.open.fill")
             )
 
@@ -148,7 +121,7 @@ struct VehicleCustomizationSection: View {
             colorRow(
                 title: "Stop Color",
                 selection: $bbVehicle.stopColorName,
-                defaultName: "red",
+                defaultName: "gray",
                 previewStyle: .quickAction(symbol: "stop.fill")
             )
         } header: {
@@ -220,55 +193,5 @@ struct VehicleCustomizationSection: View {
                     .foregroundColor(.secondary)
             }
         }
-    }
-}
-
-/// Plain vehicle-type selector. Reads the effective `fuelType` (which
-/// is the override when pinned, otherwise the inferred value), and any
-/// change pins it as an override. The "automatic vs override" detail
-/// is intentionally hidden — from the user's perspective it's just
-/// "what kind of car is this?".
-struct VehicleFuelTypeOverride: View {
-    @Bindable var bbVehicle: BBVehicle
-    @Environment(\.modelContext) private var modelContext
-
-    private static let allTypes: [FuelType] = [.gas, .electric, .phev]
-
-    private static func label(for type: FuelType) -> String {
-        switch type {
-        case .gas: "Gas"
-        case .electric: "Electric"
-        case .phev: "Plug-in Hybrid"
-        }
-    }
-
-    private var selection: Binding<FuelType> {
-        Binding(
-            get: { bbVehicle.fuelType },
-            set: { newValue in
-                bbVehicle.fuelTypeOverride = newValue
-                // Clear off-axis ranges so the UI updates immediately;
-                // updateStatus already gates writes on the effective
-                // fuelType, but stale data set BEFORE the change
-                // wouldn't disappear on its own.
-                bbVehicle.normalizeRangesForCurrentFuelType()
-                do {
-                    try modelContext.save()
-                    // Widgets/Live Activities cache range visibility,
-                    // so reload timelines too.
-                    WidgetCenter.shared.reloadAllTimelines()
-                } catch {
-                    BBLogger.error(.app, "VehicleFuelTypeOverrideSection: failed to save type: \(error)")
-                }
-            }
-        )
-    }
-
-    var body: some View {
-            Picker("车辆类型", selection: selection) {
-                ForEach(Self.allTypes, id: \.self) { type in
-                    Text(Self.label(for: type)).tag(type)
-                }
-            }
     }
 }

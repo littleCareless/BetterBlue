@@ -25,13 +25,12 @@ extension LiveActivityType: AppEnum {
     public static var caseDisplayRepresentations: [LiveActivityType: DisplayRepresentation] {
         [
             .climate: DisplayRepresentation(title: "Climate"),
-            .charging: DisplayRepresentation(title: "Charging"),
             .none: DisplayRepresentation(title: "None")
         ]
     }
 
     public static var allCases: [LiveActivityType] {
-        [.climate, .charging, .none]
+        [.climate, .none]
     }
 }
 
@@ -39,7 +38,7 @@ extension LiveActivityType: AppEnum {
 
 struct StopLiveActivityIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Live Activity"
-    static let description = IntentDescription("Stop the current activity (climate or charging)")
+    static let description = IntentDescription("Stop the current activity (climate)")
 
     @Parameter(title: "VIN")
     var vin: String
@@ -88,8 +87,7 @@ struct StopLiveActivityIntent: LiveActivityIntent {
                 BBLogger.info(.intent, "StopLiveActivityIntent: Stopping climate...")
                 try await account.stopClimate(bbVehicle, modelContext: context)
             case .charging:
-                BBLogger.info(.intent, "StopLiveActivityIntent: Stopping charge...")
-                try await account.stopCharge(bbVehicle, modelContext: context)
+                break
             case .debug:
                 BBLogger.info(.intent, "StopLiveActivityIntent: Stopping debug activity...")
                 bbVehicle.debugLiveActivity = false
@@ -101,13 +99,14 @@ struct StopLiveActivityIntent: LiveActivityIntent {
             // End the Live Activity
             nonisolated(unsafe) let activity = existingActivity
             await activity.end(nil, dismissalPolicy: .immediate)
+            guard activityType != .charging else { return .result() }
             BBLogger.info(.intent, "StopLiveActivityIntent: Activity ended successfully")
 
             // Send notification
             let actionName: String
             switch activityType {
             case .climate: actionName = "Climate"
-            case .charging: actionName = "Charging"
+            case .charging: return .result()
             case .debug: actionName = "Debug"
             case .none: actionName = "Activity"
             }
@@ -145,16 +144,18 @@ struct RefreshVehicleStatusIntent: AppIntent {
             throw IntentError.vehicleNotFound
         }
 
-        // Explicit user-invoked refresh intent → force real-time poll
-        // AND a vehicle list refresh so a Siri / Control Center refresh
-        // catches any metadata drift just like the in-app refresh
-        // button does.
-        try await account.fetchAndUpdateVehicleStatus(
-            for: bbVehicle,
-            modelContext: context,
-            cached: false,
-            forceVehicleListRefresh: true
-        )
+        if bbVehicle.isChinaKia {
+            // Explicit refresh only. The transport cancels vehicle reads on suspension.
+            let snapshot = try await account.fetchVehicleStatus(
+                for: bbVehicle, modelContext: context, cached: true, bypassLocalCache: true, singleAttempt: true
+            )
+            bbVehicle.applyFetchedStatus(snapshot)
+            try context.save()
+        } else {
+            try await account.fetchAndUpdateVehicleStatus(
+                for: bbVehicle, modelContext: context, cached: false, forceVehicleListRefresh: true
+            )
+        }
 
         let unit = AppSettings.liveDistanceUnit()
         let allPresets = try await ClimatePresetEntity.defaultQuery.suggestedEntities()
@@ -196,7 +197,7 @@ struct GetVehicleStatusIntent: AppIntent {
         var statusComponents: [String] = []
 
         // Lock status
-        if let lockStatus = bbVehicle.lockStatus {
+        if let lockStatus = bbVehicle.lockStatus, lockStatus != .unknown {
             let lockText = lockStatus == .locked ? "locked" : "unlocked"
             statusComponents.append("Vehicle is \(lockText)")
         }
@@ -204,22 +205,7 @@ struct GetVehicleStatusIntent: AppIntent {
         // Range and battery/fuel information
         statusComponents.append("Range: \(vehicle.rangeText)")
 
-        // EV specific status
-        if bbVehicle.fuelType.hasElectricCapability, let evStatus = bbVehicle.evStatus {
-            statusComponents.append("Battery: \(Int(evStatus.evRange.percentage))%")
-
-            if evStatus.pluggedIn {
-                if evStatus.charging {
-                    if evStatus.chargeSpeed > 0 {
-                        statusComponents.append("Charging at \(String(format: "%.1f", evStatus.chargeSpeed)) kW")
-                    } else {
-                        statusComponents.append("Plugged in and charging")
-                    }
-                } else {
-                    statusComponents.append("Plugged in but not charging")
-                }
-            }
-        } else if bbVehicle.fuelType == .gas, let gasRange = bbVehicle.gasRange {
+        if let gasRange = bbVehicle.gasRange {
             statusComponents.append("Fuel: \(Int(gasRange.percentage))%")
         }
 
@@ -240,11 +226,8 @@ struct GetVehicleStatusIntent: AppIntent {
         }
 
         // Last updated info
-        if let lastUpdated = bbVehicle.lastUpdated {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .short
-            let timeText = formatter.localizedString(for: lastUpdated, relativeTo: Date())
-            statusComponents.append("Last updated \(timeText)")
+        if let lastUpdated = bbVehicle.isChinaKia ? bbVehicle.syncDate : bbVehicle.lastUpdated {
+            statusComponents.append("上次更新于" + ChinaDisplayTime.compact(lastUpdated))
         }
 
         let statusText = statusComponents.joined(separator: "\n")
@@ -283,38 +266,6 @@ private func fetchBBVehicle(forVin vin: String, context: ModelContext) throws ->
     return bbVehicle
 }
 
-struct IsVehiclePluggedInIntent: AppIntent {
-    static let title: LocalizedStringResource = "Is Vehicle Plugged In"
-    static let description = IntentDescription("Returns true if the vehicle's charging cable is connected.")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(title: "Vehicle")
-    var vehicle: VehicleEntity
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        let context = ModelContext(try createSharedModelContainer(enableCloudKit: false))
-        let bbVehicle = try fetchBBVehicle(forVin: vehicle.vin, context: context)
-        return .result(value: bbVehicle.evStatus?.pluggedIn ?? false)
-    }
-}
-
-struct IsVehicleChargingIntent: AppIntent {
-    static let title: LocalizedStringResource = "Is Vehicle Charging"
-    static let description = IntentDescription("Returns true if the vehicle is actively drawing power.")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(title: "Vehicle")
-    var vehicle: VehicleEntity
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        let context = ModelContext(try createSharedModelContainer(enableCloudKit: false))
-        let bbVehicle = try fetchBBVehicle(forVin: vehicle.vin, context: context)
-        return .result(value: bbVehicle.evStatus?.charging ?? false)
-    }
-}
-
 struct IsVehicleLockedIntent: AppIntent {
     static let title: LocalizedStringResource = "Is Vehicle Locked"
     static let description = IntentDescription("Returns true if the vehicle's doors are locked.")
@@ -347,29 +298,6 @@ struct IsClimateOnIntent: AppIntent {
     }
 }
 
-struct GetBatteryPercentageIntent: AppIntent {
-    static let title: LocalizedStringResource = "Get Battery Percentage"
-    static let description = IntentDescription("Returns the EV battery percentage (0–100), or the fuel level for ICE vehicles.")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(title: "Vehicle")
-    var vehicle: VehicleEntity
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<Int> {
-        let context = ModelContext(try createSharedModelContainer(enableCloudKit: false))
-        let bbVehicle = try fetchBBVehicle(forVin: vehicle.vin, context: context)
-        // EV battery first; fall back to gas tank percentage for ICE.
-        if bbVehicle.fuelType.hasElectricCapability, let ev = bbVehicle.evStatus {
-            return .result(value: Int(ev.evRange.percentage.rounded()))
-        }
-        if let gas = bbVehicle.gasRange {
-            return .result(value: Int(gas.percentage.rounded()))
-        }
-        return .result(value: 0)
-    }
-}
-
 struct GetVehicleRangeIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Vehicle Range"
     static let description = IntentDescription("Returns the formatted remaining range (e.g. \"218 mi\").")
@@ -384,24 +312,6 @@ struct GetVehicleRangeIntent: AppIntent {
         // entity at fetch time — no need to round-trip through the
         // container.
         return .result(value: vehicle.rangeText)
-    }
-}
-
-struct GetChargeTimeRemainingIntent: AppIntent {
-    static let title: LocalizedStringResource = "Get Charge Time Remaining"
-    static let description = IntentDescription("Returns the minutes until the charge target is reached. Zero if not charging.")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(title: "Vehicle")
-    var vehicle: VehicleEntity
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<Int> {
-        let context = ModelContext(try createSharedModelContainer(enableCloudKit: false))
-        let bbVehicle = try fetchBBVehicle(forVin: vehicle.vin, context: context)
-        guard let ev = bbVehicle.evStatus, ev.charging else { return .result(value: 0) }
-        let minutes = Int(ev.chargeTime.components.seconds / 60)
-        return .result(value: max(0, minutes))
     }
 }
 
@@ -432,7 +342,7 @@ private func performVehicleActionWithVin(
     let context = ModelContext(modelContainer)
 
     let (vehicle, account) = try resolveVehicle(vin: vin, in: context)
-    try await action(vehicle, account, context)
+    try await KiaVehicleHTTP.$userControl.withValue(true) { try await action(vehicle, account, context) }
 }
 
 /// Runs `action` against the vehicle that owns climate preset `presetId`.
@@ -454,14 +364,15 @@ private func performVehicleActionWithPreset(
 
     let descriptor = FetchDescriptor<ClimatePreset>(predicate: #Predicate { $0.id == presetId })
     if let preset = try context.fetch(descriptor).first,
-       let vehicle = preset.vehicle,
+       let vehicle = preset.vehicle, vehicle.vin == vin,
        let account = vehicle.account {
-        try await action(vehicle, preset, account, context)
+        try await KiaVehicleHTTP.$userControl.withValue(true) { try await action(vehicle, preset, account, context) }
         return
     }
 
     let (vehicle, account) = try resolveVehicle(vin: vin, in: context)
-    try await action(vehicle, nil, account, context)
+    guard presetId == vehicle.id else { throw IntentError.noPresetSelected }
+    try await KiaVehicleHTTP.$userControl.withValue(true) { try await action(vehicle, nil, account, context) }
 }
 
 public func refreshWidgets() {
@@ -541,9 +452,11 @@ struct LockVehicleControlIntent: ControlConfigurationIntent {
         }
         WidgetCenter.shared.reloadAllTimelines()
 
+        var transmission: String?
         do {
             try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
                 try await account.lockVehicle(bbVehicle, modelContext: context)
+                if bbVehicle.isChinaKia { transmission = account.chinaTransmissionMessage }
             }
         } catch {
             // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
@@ -558,6 +471,12 @@ struct LockVehicleControlIntent: ControlConfigurationIntent {
             throw error
         }
 
+        if let transmission {
+            WidgetCommandStatus.clear(vin: targetVin)
+            WidgetCenter.shared.reloadAllTimelines()
+            await sendNotification(title: "远程控制", body: transmission)
+            return .result(dialog: "\(transmission)")
+        }
         await sendNotification(title: "上锁命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
@@ -590,9 +509,11 @@ struct UnlockVehicleControlIntent: ControlConfigurationIntent {
         }
         WidgetCenter.shared.reloadAllTimelines()
 
+        var transmission: String?
         do {
             try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
                 try await account.unlockVehicle(bbVehicle, modelContext: context)
+                if bbVehicle.isChinaKia { transmission = account.chinaTransmissionMessage }
             }
         } catch {
             // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
@@ -607,6 +528,12 @@ struct UnlockVehicleControlIntent: ControlConfigurationIntent {
             throw error
         }
 
+        if let transmission {
+            WidgetCommandStatus.clear(vin: targetVin)
+            WidgetCenter.shared.reloadAllTimelines()
+            await sendNotification(title: "远程控制", body: transmission)
+            return .result(dialog: "\(transmission)")
+        }
         await sendNotification(title: "解锁命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
@@ -614,12 +541,12 @@ struct UnlockVehicleControlIntent: ControlConfigurationIntent {
     }
 }
 
-struct StartClimateControlIntent: ControlConfigurationIntent {
-    static let title: LocalizedStringResource = "Start Climate Control"
+struct StartClimateControlIntent: ControlConfigurationIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "启动智能场景"
     static let description = IntentDescription("Start climate control for your vehicle")
     static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "Preset", description: "The climate control preset to use")
+    @Parameter(title: "智能场景", description: "远程启动时使用的空调设置")
     var preset: ClimatePresetEntity?
 
     @MainActor
@@ -628,6 +555,7 @@ struct StartClimateControlIntent: ControlConfigurationIntent {
             throw IntentError.noPresetSelected
         }
 
+        try await requestConfirmation(actionName: .run, dialog: "「\(preset.presetName)」将远程启动「\(preset.vehicleName)」的发动机。请确认车辆在室外通风处，车内无人及宠物。")
         let presetId = preset.id
         let presetName = preset.presetName
         let presetIcon = preset.presetIcon
@@ -639,6 +567,7 @@ struct StartClimateControlIntent: ControlConfigurationIntent {
         }
         WidgetCenter.shared.reloadAllTimelines()
 
+        var transmission: String?
         do {
             try await performVehicleActionWithPreset(presetId, fallbackVin: targetVin) { bbVehicle, climatePreset, account, context in
                 try await account.startClimate(
@@ -648,6 +577,7 @@ struct StartClimateControlIntent: ControlConfigurationIntent {
                     presetName: presetName,
                     presetIcon: presetIcon
                 )
+                if bbVehicle.isChinaKia { transmission = account.chinaTransmissionMessage }
             }
         } catch {
             // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
@@ -662,6 +592,12 @@ struct StartClimateControlIntent: ControlConfigurationIntent {
             throw error
         }
 
+        if let transmission {
+            WidgetCommandStatus.clear(vin: targetVin)
+            WidgetCenter.shared.reloadAllTimelines()
+            await sendNotification(title: "远程控制", body: transmission)
+            return .result(dialog: "\(transmission)")
+        }
         await sendNotification(title: "空调启动命令已发送", body: "\(preset.vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
@@ -694,9 +630,11 @@ struct StopClimateControlIntent: ControlConfigurationIntent {
         }
         WidgetCenter.shared.reloadAllTimelines()
 
+        var transmission: String?
         do {
             try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
                 try await account.stopClimate(bbVehicle, modelContext: context)
+                if bbVehicle.isChinaKia { transmission = account.chinaTransmissionMessage }
             }
         } catch {
             // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
@@ -711,225 +649,16 @@ struct StopClimateControlIntent: ControlConfigurationIntent {
             throw error
         }
 
+        if let transmission {
+            WidgetCommandStatus.clear(vin: targetVin)
+            WidgetCenter.shared.reloadAllTimelines()
+            await sendNotification(title: "远程控制", body: transmission)
+            return .result(dialog: "\(transmission)")
+        }
         await sendNotification(title: "空调关闭命令已发送", body: "\(vehicleName)：等待车辆响应")
 
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Climate stop request sent to \(vehicleName)")
-    }
-}
-
-struct StartChargeControlIntent: ControlConfigurationIntent {
-    static let title: LocalizedStringResource = "Start Charging"
-    static let description = IntentDescription("Start charging for your vehicle")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(
-        title: "Vehicle",
-        description: "Select the vehicle to start charging"
-    )
-    var vehicle: VehicleEntity?
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let vehicle else {
-            throw IntentError.noVehicleSelected
-        }
-        let targetVin = vehicle.vin
-        let vehicleName = vehicle.displayName
-
-        guard WidgetCommandStatus.beginCommand("Start Charge", vin: targetVin) else {
-            BBLogger.info(.intent, "StartChargeIntent: duplicate start for \(targetVin.prefix(8)), ignoring")
-            return .result(dialog: "Charge start request already sent to \(vehicleName)")
-        }
-        WidgetCenter.shared.reloadAllTimelines()
-
-        do {
-            try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
-                try await account.startCharge(bbVehicle, modelContext: context)
-            }
-        } catch {
-            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
-            if let apiError = error as? APIError,
-               apiError.errorType == .statusVerificationTimeout {
-                await sendNotification(title: "开始充电失败（待确认）", body: "命令已发送，车辆暂未回报状态")
-            } else {
-                await sendNotification(title: "开始充电失败", body: error.localizedDescription)
-            }
-            WidgetCommandStatus.clear(vin: targetVin)
-            WidgetCenter.shared.reloadAllTimelines()
-            throw error
-        }
-
-        await sendNotification(title: "充电启动命令已发送", body: "\(vehicleName)：等待车辆响应")
-
-        WidgetCenter.shared.reloadAllTimelines()
-        return .result(dialog: "Charge start request sent to \(vehicleName)")
-    }
-}
-
-struct StopChargeControlIntent: ControlConfigurationIntent {
-    static let title: LocalizedStringResource = "Stop Charging"
-    static let description = IntentDescription("Stop charging for your vehicle")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(
-        title: "Vehicle",
-        description: "Select the vehicle to stop charging"
-    )
-    var vehicle: VehicleEntity?
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let vehicle else {
-            throw IntentError.noVehicleSelected
-        }
-        let targetVin = vehicle.vin
-        let vehicleName = vehicle.displayName
-
-        guard WidgetCommandStatus.beginCommand("Stop Charge", vin: targetVin) else {
-            BBLogger.info(.intent, "StopChargeIntent: duplicate stop for \(targetVin.prefix(8)), ignoring")
-            return .result(dialog: "Charge stop request already sent to \(vehicleName)")
-        }
-        WidgetCenter.shared.reloadAllTimelines()
-
-        do {
-            try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
-                try await account.stopCharge(bbVehicle, modelContext: context)
-            }
-        } catch {
-            // 控制中心/快捷指令里 throw 不会给用户任何可见反馈，必须显式通知
-            if let apiError = error as? APIError,
-               apiError.errorType == .statusVerificationTimeout {
-                await sendNotification(title: "停止充电失败（待确认）", body: "命令已发送，车辆暂未回报状态")
-            } else {
-                await sendNotification(title: "停止充电失败", body: error.localizedDescription)
-            }
-            WidgetCommandStatus.clear(vin: targetVin)
-            WidgetCenter.shared.reloadAllTimelines()
-            throw error
-        }
-
-        await sendNotification(title: "充电停止命令已发送", body: "\(vehicleName)：等待车辆响应")
-
-        WidgetCenter.shared.reloadAllTimelines()
-        return .result(dialog: "Charge stop request sent to \(vehicleName)")
-    }
-}
-
-struct SetChargeLimitsIntent: AppIntent {
-    static let title: LocalizedStringResource = "Set Charge Limits"
-    static let description = IntentDescription("Set the AC and DC charge limits for your vehicle")
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(
-        title: "Vehicle",
-        description: "Select the vehicle to set charge limits"
-    )
-    var vehicle: VehicleEntity
-
-    @Parameter(
-        title: "AC Charge Limit",
-        description: "The charge limit for AC charging (Level 1/2)",
-        controlStyle: .stepper,
-        inclusiveRange: (50, 100)
-    )
-    var acLimit: Int
-
-    @Parameter(
-        title: "DC Charge Limit",
-        description: "The charge limit for DC fast charging",
-        controlStyle: .stepper,
-        inclusiveRange: (50, 100)
-    )
-    var dcLimit: Int
-
-    init() {}
-
-    init(vehicle: VehicleEntity, acLimit: Int, dcLimit: Int) {
-        self.vehicle = vehicle
-        self.acLimit = acLimit
-        self.dcLimit = dcLimit
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let targetVin = vehicle.vin
-        let vehicleName = vehicle.displayName
-
-        try await performVehicleActionWithVin(targetVin) { bbVehicle, account, context in
-            try await account.setTargetSOC(
-                bbVehicle,
-                acLevel: acLimit,
-                dcLevel: dcLimit,
-                modelContext: context
-            )
-        }
-
-        await sendNotification(
-            title: "Charge Limits Set",
-            body: "AC: \(acLimit)%, DC: \(dcLimit)% for \(vehicleName)"
-        )
-
-        WidgetCenter.shared.reloadAllTimelines()
-        return .result(dialog: "Charge limits set to AC: \(acLimit)%, DC: \(dcLimit)% for \(vehicleName)")
-    }
-}
-
-// MARK: - Charging Schedule
-
-struct SetChargingScheduleIntent: AppIntent {
-    static let title: LocalizedStringResource = "Set Off-Peak Charging Hours"
-    static let description = IntentDescription(
-        "Set when your vehicle's off-peak charging starts and stops. The rest of its charging schedule stays as it is."
-    )
-    static let openAppWhenRun: Bool = false
-
-    @Parameter(title: "Vehicle", description: "The vehicle whose off-peak hours to change")
-    var vehicle: VehicleEntity
-
-    @Parameter(title: "Start Time", description: "When off-peak charging starts", kind: .time)
-    var startTime: Date
-
-    @Parameter(title: "Stop Time", description: "When off-peak charging stops", kind: .time)
-    var stopTime: Date
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Set off-peak charging for \(\.$vehicle) from \(\.$startTime) to \(\.$stopTime)")
-    }
-
-    init() {}
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let vehicleName = vehicle.displayName
-        let window = ChargingSchedule.OffPeakWindow(
-            start: Self.timeOfDay(from: startTime),
-            end: Self.timeOfDay(from: stopTime)
-        )
-
-        try await performVehicleActionWithVin(vehicle.vin) { bbVehicle, account, context in
-            // Initialize before asking about the capability: it reads
-            // through to the API client, which is nil (and would answer
-            // "unsupported") until login has happened.
-            try await account.initialize(modelContext: context)
-            guard bbVehicle.fuelType.hasElectricCapability, account.supportsChargingSchedule else {
-                throw IntentError.chargingScheduleUnsupported
-            }
-            try await account.setOffPeakHours(bbVehicle, window: window, modelContext: context)
-            // The write returns once the vehicle has the change, so pick up
-            // the new hours with a cached read, which doesn't wake the car.
-            try? await account.fetchAndUpdateVehicleStatus(for: bbVehicle, modelContext: context, cached: true)
-        }
-
-        WidgetCenter.shared.reloadAllTimelines()
-        return .result(
-            dialog: "Off-peak charging for \(vehicleName) set to \(window.start.localizedString) to \(window.end.localizedString)"
-        )
-    }
-
-    private static func timeOfDay(from date: Date) -> TimeOfDay {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return TimeOfDay(hour: components.hour ?? 0, minute: components.minute ?? 0)
     }
 }
 
@@ -1231,7 +960,6 @@ enum IntentError: Swift.Error, LocalizedError {
     case surroundViewCaptureUnsupported
     case noSurroundViewCaptures
     case locationUnavailable
-    case chargingScheduleUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -1254,8 +982,235 @@ enum IntentError: Swift.Error, LocalizedError {
             "No surround view images are available yet — request a capture first"
         case .locationUnavailable:
             "This vehicle hasn't reported a location yet — refresh its status and try again"
-        case .chargingScheduleUnsupported:
-            "Charging schedules aren't supported for this vehicle"
         }
     }
 }
+
+#if os(iOS)
+enum K5RemoteAction: String, AppEnum {
+    case lock, unlock, engine, climate, stop, horn, light, lowBeam, cool, heat, windowOpen, windowClose, trunk
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "常用功能"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .lock: "车门上锁", .unlock: "车门解锁", .engine: "启动引擎",
+        .climate: "启动智能场景", .stop: "远程熄火", .horn: "闪灯鸣笛", .light: "闪灯", .lowBeam: "近光灯鸣笛",
+        .cool: "急速降温", .heat: "急速升温", .windowOpen: "打开车窗", .windowClose: "关闭车窗", .trunk: "解锁后备箱"
+    ]
+
+    var label: String {
+        switch self {
+        case .lock: "车门上锁"
+        case .unlock: "车门解锁"
+        case .engine: "启动引擎"
+        case .climate: "启动智能场景"
+        case .stop: "远程熄火"
+        case .horn: "闪灯鸣笛"
+        case .light: "闪灯"
+        case .lowBeam: "近光灯鸣笛"
+        case .cool: "急速降温"
+        case .heat: "急速升温"
+        case .windowOpen: "打开车窗"
+        case .windowClose: "关闭车窗"
+        case .trunk: "解锁后备箱"
+        }
+    }
+
+    @MainActor
+    func submit(_ target: VehicleEntity, presetID: UUID? = nil) async throws -> IntentDialog {
+        let container = try createSharedModelContainer(enableCloudKit: false)
+        let context = ModelContext(container)
+        guard let car = try context.fetch(FetchDescriptor<BBVehicle>()).first(where: {
+            !$0.isHidden && $0.id == target.id && $0.vin == target.vin && $0.fuelType == .gas
+        }), let account = car.account, account.brandEnum == .kia, account.regionEnum == .china else {
+            throw IntentError.vehicleNotFound
+        }
+        let command: VehicleCommand
+        switch self {
+        case .lock: command = .lock
+        case .unlock: command = .unlock
+        case .engine:
+            var options = ClimateOptions(preferredUnits: .celsius)
+            options.climate = false
+            command = .startClimate(options)
+        case .climate:
+            let presets = car.safeClimatePresets
+            let preset = presets.first { $0.id == presetID }
+            guard presetID == nil || presetID == car.id || preset != nil else { throw IntentError.noPresetSelected }
+            let options = (preset ?? presets.first(where: { $0.isSelected }) ?? presets.first)?.climateOptions
+                ?? ClimateOptions(preferredUnits: .celsius)
+            command = .startClimate(options)
+        case .stop: command = .stopClimate
+        case .horn: command = .hornAndLights
+        case .light: command = .flashLights
+        case .lowBeam:
+            try await KiaVehicleHTTP.$userControl.withValue(true) {
+                try await account.lowBeamAndHorn(car, modelContext: context)
+            }
+            return "\(account.chinaTransmissionMessage)"
+        case .cool, .heat:
+            command = .startClimate((self == .cool ? KiaClimateScene.cool : .heat).options())
+        case .windowOpen, .windowClose, .trunk:
+            let profile = try await account.fetchChinaVehicleProfile(vin: car.vin, modelContext: context)
+            let options = profile.vehicleOption["tmuInfo"]?.objectValue?["remoteServiceOption"]?.objectValue
+            if self == .trunk {
+                guard options?["remoteTrunk"]?.intValue == 1 else {
+                    throw APIError(message: "当前车辆不支持远程解锁后备箱")
+                }
+                command = .unlockTrunk
+            } else {
+                guard profile.supportsWindowOpenClose == true else {
+                    throw APIError(message: "当前车辆不支持远程开关车窗")
+                }
+                command = self == .windowOpen ? .openWindows : .closeWindows
+            }
+        }
+        let outcome = try await KiaVehicleHTTP.$userControl.withValue(true) {
+            try await account.sendCommand(for: car, command: command, modelContext: context)
+        }
+        switch outcome {
+        case .accepted: return "\(account.chinaTransmissionMessage)"
+        case .confirmed: return "车辆已确认「\(label)」。"
+        }
+    }
+}
+
+// Execute in the app process so a display-only Keychain snapshot never needs credentials.
+struct K5WidgetRemoteIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "锁屏遥控"
+    static let isDiscoverable = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var vehicle: VehicleEntity
+    @Parameter(title: "常用功能") var action: K5RemoteAction
+
+    init() {}
+    @Parameter(title: "智能场景") var scene: ClimatePresetEntity?
+    init(vehicle: VehicleEntity, action: K5RemoteAction, scene: ClimatePresetEntity? = nil) {
+        self.vehicle = vehicle
+        self.action = action
+        self.scene = scene
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        do {
+            if [.cool, .heat, .climate, .engine].contains(action) {
+                let name = action == .climate ? scene?.presetName ?? action.label : action.label
+                try await requestConfirmation(actionName: .run, dialog: "「\(name)」将远程启动「\(vehicle.displayName)」的发动机。请确认车辆在室外通风处，车内无人及宠物。")
+            }
+            let dialog = try await action.submit(vehicle, presetID: action == .climate ? scene?.id : nil)
+            return .result(dialog: dialog)
+        } catch {
+            await sendNotification(title: "遥控请求失败", body: error.localizedDescription)
+            throw error
+        }
+    }
+}
+
+// MARK: - Siri
+
+
+struct K5EngineStartIntent: AppIntent {
+    static let title: LocalizedStringResource = "启动引擎"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「启动引擎」？\(detail)")
+        let response = try await K5RemoteAction.engine.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+struct K5ClimateStartIntent: AppIntent {
+    static let title: LocalizedStringResource = "开启空调"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "智能场景") var subMessage: ClimatePresetEntity?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage?.presetName ?? "默认空调设置"
+        try await requestConfirmation(actionName: .run, dialog: "「\(detail)」将远程启动「\(message.displayName)」的发动机。请确认车辆在室外通风处，车内无人及宠物。")
+        let response = try await K5RemoteAction.climate.submit(message, presetID: subMessage?.id)
+        return .result(dialog: response)
+    }
+}
+
+struct K5DoorLockIntent: AppIntent {
+    static let title: LocalizedStringResource = "车门上锁"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「车门上锁」？\(detail)")
+        let response = try await K5RemoteAction.lock.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+struct K5DoorUnLockIntent: AppIntent {
+    static let title: LocalizedStringResource = "车门解锁"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「车门解锁」？\(detail)")
+        let response = try await K5RemoteAction.unlock.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+struct K5LightAndHornIntent: AppIntent {
+    static let title: LocalizedStringResource = "闪灯鸣笛"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「闪灯鸣笛」？\(detail)")
+        let response = try await K5RemoteAction.horn.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+struct K5LightIntent: AppIntent {
+    static let title: LocalizedStringResource = "闪灯"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「闪灯」？\(detail)")
+        let response = try await K5RemoteAction.light.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+struct K5LightAndHornLowBeamIntent: AppIntent {
+    static let title: LocalizedStringResource = "近光灯鸣笛"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "车辆") var message: VehicleEntity
+    @Parameter(title: "确认备注") var subMessage: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let detail = subMessage ?? ""
+        try await requestConfirmation(actionName: .run, dialog: "对「\(message.displayName)」执行「近光灯鸣笛」？\(detail)")
+        let response = try await K5RemoteAction.lowBeam.submit(message)
+        return .result(dialog: response)
+    }
+}
+
+#endif

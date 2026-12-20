@@ -139,6 +139,8 @@ struct ErrorDetailsSheet: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .dsSafeScrollEdges()
+            .background(DSPageBackdrop())
             .navigationTitle("错误详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -262,7 +264,7 @@ private struct ErrorTechnicalDetails: View {
                             .padding(8)
                     }
                     .frame(maxHeight: 200)
-                    .background(Color.secondary.opacity(0.12))
+                    .background(DSColor.surfaceSunken)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.small, style: .continuous))
                 }
             }
@@ -311,6 +313,7 @@ private struct DetailRow: View {
             )
         }
     }
+    .dsGroupedPage()
 }
 
 #Preview("Plain error") {
@@ -328,4 +331,5 @@ private struct DetailRow: View {
             )
         }
     }
+    .dsGroupedPage()
 }

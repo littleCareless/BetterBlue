@@ -18,21 +18,17 @@ struct LoadingOverlayView: View {
 
             // Loading card
             VStack(spacing: 16) {
-                Text("Adding \(brandName) Account")
+                Text("正在添加 \(brandName) 账号…")
                     .font(.headline)
                     .fontWeight(.semibold)
                     .foregroundColor(.primary)
 
                 ProgressView()
-                    .progressViewStyle(CircularProgressViewStyle(tint: .blue))
+                    .tint(DSColor.accent)
                     .scaleEffect(1.2)
             }
             .padding(24)
-            .background {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(.regularMaterial)
-                    .shadow(color: .black.opacity(0.1), radius: 20, x: 0, y: 10)
-            }
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
             .padding(.horizontal, 40)
         }
     }

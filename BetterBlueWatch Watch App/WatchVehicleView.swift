@@ -11,6 +11,7 @@ import SwiftUI
 
 struct WatchVehicleView: View {
     let vehicle: BBVehicle
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appSettings = AppSettings.shared
     @State private var isRefreshing = false
     @State private var lastRefreshDate: Date?
@@ -29,23 +30,8 @@ struct WatchVehicleView: View {
         allVehicles.first(where: { $0.vin == vehicle.vin }) ?? vehicle
     }
 
-    private var batteryPercentage: Int? {
-        guard currentVehicle.fuelType.hasElectricCapability, let evStatus = currentVehicle.evStatus else { return nil }
-        return Int(evStatus.evRange.percentage)
-    }
-
-    private var fuelPercentage: Int? {
-        guard !currentVehicle.fuelType.hasElectricCapability, let gasRange = currentVehicle.gasRange else { return nil }
-        return Int(gasRange.percentage)
-    }
-
     private var rangeText: String {
-        if currentVehicle.fuelType.hasElectricCapability, let evStatus = currentVehicle.evStatus {
-            let range = evStatus.evRange.range.length > 0 ?
-                evStatus.evRange.range.units.format(evStatus.evRange.range.length, to: appSettings.preferredDistanceUnit) :
-                "--"
-            return "\(Int(evStatus.evRange.percentage))% • \(range)"
-        } else if let gasRange = currentVehicle.gasRange {
+        if let gasRange = currentVehicle.gasRange {
             let range = gasRange.range.length > 0 ?
                 gasRange.range.units.format(gasRange.range.length, to: appSettings.preferredDistanceUnit) :
                 "--"
@@ -59,17 +45,7 @@ struct WatchVehicleView: View {
     }
 
     private var isClimateRunning: Bool {
-        currentVehicle.climateStatus?.airControlOn ?? false
-    }
-
-    private var isPluggedIn: Bool {
-        guard currentVehicle.fuelType.hasElectricCapability, let evStatus = currentVehicle.evStatus else { return false }
-        return evStatus.pluggedIn
-    }
-
-    private var isCharging: Bool {
-        guard currentVehicle.fuelType.hasElectricCapability, let evStatus = currentVehicle.evStatus else { return false }
-        return evStatus.charging
+        currentVehicle.reportedAirOn == true
     }
 
     // VehicleAction instances
@@ -84,12 +60,12 @@ struct WatchVehicleView: View {
             action: { statusUpdater in
                 try await performLockAction(shouldLock: true, statusUpdater: statusUpdater)
             },
-            icon: Image(systemName: "lock.open.fill"),
+            icon: Image(systemName: currentVehicle.lockStatus == .unlocked ? "lock.open.fill" : "questionmark.circle"),
             label: "Lock",
             inProgressLabel: "Locking",
             completedText: "Locked",
-            color: currentVehicle.unlockColor,
-            stateLabel: "Unlocked"
+            color: currentVehicle.lockStatus == .unlocked ? currentVehicle.unlockColor : .secondary,
+            stateLabel: currentVehicle.lockStatus == .unlocked ? "未上锁" : "锁态未知"
         )
     }
 
@@ -117,7 +93,7 @@ struct WatchVehicleView: View {
             inProgressLabel: "Starting",
             completedText: "Started",
             color: .secondary,
-            stateLabel: "Climate Off"
+            stateLabel: currentVehicle.reportedAirOn == nil ? "空调未知" : "空调已关"
         )
     }
 
@@ -133,35 +109,6 @@ struct WatchVehicleView: View {
             color: currentVehicle.startClimateColor,
             stateLabel: "Climate Running",
             shouldRotate: true
-        )
-    }
-
-    private var startChargeAction: MainVehicleAction {
-        MainVehicleAction(
-            action: { statusUpdater in
-                try await performChargeAction(shouldStart: true, statusUpdater: statusUpdater)
-            },
-            icon: Image(systemName: "bolt.slash"),
-            label: "Start Charge",
-            inProgressLabel: "Starting",
-            completedText: "Charging",
-            color: .secondary,
-            stateLabel: "Not Charging"
-        )
-    }
-
-    private var stopChargeAction: MainVehicleAction {
-        MainVehicleAction(
-            action: { statusUpdater in
-                try await performChargeAction(shouldStart: false, statusUpdater: statusUpdater)
-            },
-            icon: Image(systemName: "bolt.fill"),
-            label: "Stop Charge",
-            inProgressLabel: "Stopping",
-            completedText: "Stopped",
-            color: currentVehicle.chargingColor,
-            stateLabel: "Charging",
-            shouldPulse: true
         )
     }
 
@@ -186,8 +133,8 @@ struct WatchVehicleView: View {
                             Spacer()
                         }
                         HStack {
-                            Image(systemName: currentVehicle.fuelType.hasElectricCapability ? "bolt.fill" : "fuelpump.fill")
-                                .foregroundColor(currentVehicle.fuelType.hasElectricCapability ? currentVehicle.chargingColor : .orange)
+                            Image(systemName: "fuelpump.fill")
+                                .foregroundColor(.orange)
                                 .font(.caption)
 
                             Text(rangeText)
@@ -234,16 +181,6 @@ struct WatchVehicleView: View {
                         sharedError: $lastError,
                     )
 
-                    // Charge button (only for plugged-in electric vehicles)
-                    if isPluggedIn {
-                        WatchVehicleButton(
-                            currentAction: isCharging ? stopChargeAction : startChargeAction,
-                            allActions: [startChargeAction, stopChargeAction],
-                            menuLabel: "Charge Actions",
-                            vehicle: vehicle,
-                            sharedError: $lastError,
-                        )
-                    }
                 }
 
                 // Settings button at the very bottom of the scroll view —
@@ -270,7 +207,11 @@ struct WatchVehicleView: View {
             }
             .padding()
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase != .inactive { KiaVehicleHTTP.shared.setBackground(phase == .background) }
+        }
         .onAppear {
+            guard !currentVehicle.isChinaKia else { return }
             // Auto-refresh if data is older than 5 minutes
             if let lastUpdated = currentVehicle.lastUpdated,
                lastUpdated < Date().addingTimeInterval(-300) {
@@ -295,20 +236,7 @@ struct WatchVehicleView: View {
     }
 
     private func formatUpdateTime(_ date: Date) -> String {
-        let calendar = Calendar.current
-        let timeFormatter = DateFormatter()
-        timeFormatter.timeStyle = .short
-
-        if calendar.isDateInToday(date) {
-            return "Today at \(timeFormatter.string(from: date))"
-        } else if calendar.isDateInYesterday(date) {
-            return "Yesterday at \(timeFormatter.string(from: date))"
-        } else {
-            let dayFormatter = DateFormatter()
-            dayFormatter.dateStyle = .medium
-            dayFormatter.timeStyle = .short
-            return dayFormatter.string(from: date)
-        }
+        ChinaDisplayTime.compact(date)
     }
 
     @MainActor
@@ -331,15 +259,12 @@ struct WatchVehicleView: View {
                 throw APIError(message: "Account not found for vehicle")
             }
 
-            // Watch refresh is always user-initiated (tap or view appear);
-            // force a real-time poll so it matches the MyHyundai/Kia Connect
-            // behaviour users expect.
             let status = try await account.fetchVehicleStatus(
                 for: currentVehicle,
                 modelContext: modelContext,
-                cached: false
+                cached: currentVehicle.isChinaKia, bypassLocalCache: true, singleAttempt: currentVehicle.isChinaKia
             )
-            currentVehicle.updateStatus(with: status)
+            currentVehicle.applyFetchedStatus(status)
             lastRefreshDate = Date()
             // Push the fresh battery/range to the watch-face complication.
             // Saves first — the complication reads the store from disk.
@@ -366,6 +291,7 @@ struct WatchVehicleView: View {
             try await account.unlockVehicle(currentVehicle, modelContext: modelContext)
         }
 
+        if currentVehicle.isChinaKia { statusUpdater(account.chinaTransmissionMessage); return }
         let targetLockStatus: VehicleStatus.LockStatus = shouldLock ? .locked : .unlocked
         try await currentVehicle.waitForStatusChange(
             modelContext: modelContext,
@@ -388,6 +314,7 @@ struct WatchVehicleView: View {
             try await account.stopClimate(currentVehicle, modelContext: modelContext)
         }
 
+        if currentVehicle.isChinaKia { statusUpdater(account.chinaTransmissionMessage); return }
         try await currentVehicle.waitForStatusChange(
             modelContext: modelContext,
             condition: { status in
@@ -398,30 +325,6 @@ struct WatchVehicleView: View {
         WatchComplicationReloader.saveAndReload(modelContext)
     }
 
-    private func performChargeAction(shouldStart: Bool, statusUpdater: @escaping @Sendable (String) -> Void) async throws {
-        guard let account = currentVehicle.account else {
-            throw APIError(message: "Account not found for vehicle")
-        }
-
-        if shouldStart {
-            try await account.startCharge(currentVehicle, modelContext: modelContext)
-        } else {
-            try await account.stopCharge(currentVehicle, modelContext: modelContext)
-        }
-
-        // Charging state propagates slowest through the backends — give it
-        // a longer window than the default (matches the iOS app).
-        try await currentVehicle.waitForStatusChange(
-            modelContext: modelContext,
-            condition: { status in
-                status.evStatus?.charging == shouldStart
-            },
-            statusMessageUpdater: statusUpdater,
-            maxAttempts: 5,
-            retryDelaySeconds: 15,
-        )
-        WatchComplicationReloader.saveAndReload(modelContext)
-    }
 }
 
 // Watch-specific vehicle button component using VehicleAction architecture
@@ -574,7 +477,7 @@ struct WatchVehicleButton: View {
         regId: "test",
         model: "Ioniq 5",
         accountId: UUID(),
-        fuelType: .electric,
+        fuelType: .gas,
         generation: 3,
         odometer: Distance(length: 25000, units: .miles),
         vehicleKey: nil,

@@ -8,51 +8,6 @@
 import BetterBlueKit
 import SwiftUI
 
-struct EmptyAccountsView: View {
-    let transition: Namespace.ID
-    /// State + .sheet modifiers live on `MainView` so they survive
-    /// brief scenePhase flips (Password autofill, screenshot capture)
-    /// that tear down this view through the 0xdead10cc guard. The
-    /// view here only owns the buttons that *trigger* the sheets.
-    @Binding var showingAddAccount: Bool
-    @Binding var showingTroubleshooting: Bool
-
-    var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "car.fill")
-                .font(.system(size: 60))
-                .foregroundColor(.secondary)
-
-            Text("暂无账号")
-                .font(.title)
-                .fontWeight(.bold)
-
-            Text("添加账号以开始使用")
-                .foregroundColor(.secondary)
-
-            Button("添加账号") {
-                showingAddAccount = true
-            }
-            .buttonStyle(.borderedProminent)
-            .matchedTransitionSource(
-                id: "add-account",
-                in: transition,
-            )
-
-            Button {
-                showingTroubleshooting = true
-            } label: {
-                Label("登录遇到问题？", systemImage: "questionmark.circle")
-                    .font(.callout)
-                    .expandedTapTarget()
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.blue)
-        }
-        .padding()
-    }
-}
-
 struct EmptyVehiclesView: View {
     @Binding var isLoading: Bool
     @Binding var lastError: APIError?
@@ -80,7 +35,7 @@ struct EmptyVehiclesView: View {
                 )
 
                 Text(
-                    lastError != nil ? "Connection Error" : "No Vehicles",
+                    lastError != nil ? "连接错误" : "本机暂无车辆资料",
                 )
                 .font(.title)
                 .fontWeight(.bold)
@@ -91,11 +46,12 @@ struct EmptyVehiclesView: View {
                     error: ActionError(action: "Load vehicles", error: error)
                 )
                 .padding(.horizontal)
-
-                Button("重试") {
+            }
+            if !isLoading {
+                Button(lastError == nil ? "刷新车辆列表" : "重试") {
                     Task { await onRetry() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding()

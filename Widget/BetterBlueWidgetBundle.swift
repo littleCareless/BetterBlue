@@ -15,12 +15,11 @@ struct BetterBlueWidgetBundle: WidgetBundle {
         BetterBlueWidget()
         BetterBlueLockScreenWidget()
         BetterBlueLockScreenRangeWidget()
+        K5LockScreenWidget()
         VehicleLockControlWidget()
         VehicleUnlockControlWidget()
         ClimateStartControlWidget()
         ClimateStopControlWidget()
-        StartChargeControlWidget()
-        StopChargeControlWidget()
         SurroundViewControlWidget()
         VehicleActivityWidget()
     }

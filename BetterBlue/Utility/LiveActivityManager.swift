@@ -25,7 +25,7 @@ private let liveActivityBackendURL = "https://6rx06wxs8f.execute-api.us-east-1.a
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
 
-    private var deviceToken: String?
+    private(set) var deviceToken: String?
     private var isRegisteredWithBackend = false
     private var isObservingPushToStartTokens = false
 
@@ -43,37 +43,18 @@ final class LiveActivityManager {
         Date().addingTimeInterval(staleInterval)
     }
 
-    /// The stale date for content showing `status`. A car waiting for its
-    /// schedule stays accurate until the charge is due, so its card goes
-    /// stale only once that time has passed without an update.
-    nonisolated static func staleDate(for status: VehicleStatus, now: Date = Date()) -> Date {
-        guard let ev = status.evStatus, ev.isWaitingForScheduledCharge else {
-            return now.addingTimeInterval(staleInterval)
-        }
-        guard let start = ev.expectedChargeStart(after: now) else {
-            return now.addingTimeInterval(2 * 3600)
-        }
-        return max(start, now).addingTimeInterval(staleInterval)
-    }
-
-    /// A card that has been up this long is replaced, not updated, when
-    /// its car goes from waiting to charging. ActivityKit ends every
-    /// Live Activity 8 hours after it starts, so a card started at 6 PM
-    /// for an 11:30 PM charge would otherwise vanish mid-charge at 2 AM.
-    private static let replaceWaitingCardAfter: TimeInterval = 3600
-
     private init() {}
 
     func setDeviceToken(_ token: String) {
         deviceToken = token
-        AppLogger.liveActivity.info("Device token set: \(token.prefix(20), privacy: .public)...")
+        AppLogger.liveActivity.info("Device token set")
 
         // If we have active Live Activities, register with backend now
         #if canImport(ActivityKit)
         if let activity = Activity<VehicleActivityAttributes>.activities.first, !isRegisteredWithBackend {
             let state = activity.content.state
             Task {
-                await registerWithBackend(activityType: state.activityType, startAt: Self.wakeupStart(for: state.status))
+                await registerWithBackend(activityType: state.activityType)
             }
         }
         #endif
@@ -179,6 +160,7 @@ final class LiveActivityManager {
                     await retireActivity(forVIN: target.vin, vehicleId: target.vehicleId, reason: "vehicle or account not found")
                 }
             } catch {
+                if error is SkippedStatusRefresh { continue }
                 AppLogger.liveActivity.error(
                     "Error updating Live Activity for \(target.vin.prefix(8), privacy: .public): \(error)"
                 )
@@ -214,10 +196,7 @@ final class LiveActivityManager {
         let state = activity.content.state
         let stillLive: Bool
         switch state.activityType {
-        case .charging:
-            // Waiting for the schedule keeps a charging card: the charge
-            // is coming, and the card says when.
-            stillLive = status.evStatus?.charging == true || status.evStatus?.isWaitingForScheduledCharge == true
+        case .charging: stillLive = false
         case .climate: stillLive = status.climateStatus.airControlOn
         case .debug: stillLive = true // manually controlled; never auto-end
         case .none: stillLive = false
@@ -232,46 +211,10 @@ final class LiveActivityManager {
             return
         }
 
-        if Self.shouldReplace(state: state, with: status),
-           await replaceFromBackground(activity, vehicle: vehicle, status: status) {
-            return
-        }
-
         await refreshActivity(for: vehicle.vin, vehicleId: vehicle.id, status: status, incrementWakeup: true, vehicle: vehicle)
         AppLogger.liveActivity.info("Updated Live Activity for \(vehicle.vin.prefix(8), privacy: .public)")
         #endif
     }
-
-    #if canImport(ActivityKit)
-    /// A waiting card that has just seen its car start charging, and has
-    /// been up long enough that ActivityKit's 8-hour limit would cut the
-    /// charge short.
-    private static func shouldReplace(state: VehicleActivityAttributes.ContentState, with status: VehicleStatus) -> Bool {
-        guard state.activityType == .charging,
-              state.status.evStatus?.isWaitingForScheduledCharge == true,
-              status.evStatus?.charging == true else { return false }
-        let startedAt = state.startedAt ?? .distantPast
-        return Date().timeIntervalSince(startedAt) > replaceWaitingCardAfter
-    }
-
-    /// Swaps an old card for a fresh one while the app is in the
-    /// background, where it can't start one itself: the backend starts it
-    /// with a push. Returns false (leaving the old card alone) if no new
-    /// card turns up.
-    private func replaceFromBackground(
-        _ old: Activity<VehicleActivityAttributes>,
-        vehicle: VehicleSnapshot,
-        status: VehicleStatus
-    ) async -> Bool {
-        nonisolated(unsafe) let old = old
-        guard let fresh = await startActivityByPush(for: vehicle, status: status, excluding: old.id) else {
-            return false
-        }
-        AppLogger.liveActivity.info("Replaced waiting Live Activity \(old.id, privacy: .public) with \(fresh.id, privacy: .public)")
-        await old.end(nil, dismissalPolicy: .immediate)
-        return true
-    }
-    #endif
 
     /// End a Live Activity and, if it was the last one, unregister from the
     /// backend so it stops sending wakeup pushes.
@@ -313,6 +256,8 @@ final class LiveActivityManager {
         appModelContainer ?? (try? createSharedModelContainer(enableCloudKit: false))
     }
 
+    private struct SkippedStatusRefresh: Error {}
+
     /// Per-activity SwiftData scope. Opens a fresh `ModelContext`,
     /// fetches the vehicle (by VIN, or by id for a card that doesn't know
     /// its VIN yet), fires the HTTP refresh, persists, and returns the new
@@ -344,11 +289,13 @@ final class LiveActivityManager {
             return nil
         }
 
+        if vehicle.isChinaKia {
+            throw SkippedStatusRefresh()
+        }
         try await account.initialize(modelContext: context, deviceType: .liveActivity)
-        let status = try await account.fetchVehicleStatus(for: vehicle, modelContext: context, cached: cached)
-
-        vehicle.updateStatus(with: status)
-        try context.save()
+        guard let status = try await VehicleRefreshCoordinator.shared.refresh(
+            vehicle, context: context, reason: .systemUpdate, cached: cached || account.regionEnum == .china
+        ) else { throw SkippedStatusRefresh() }
         return (status, VehicleSnapshot(vehicle))
     }
 
@@ -359,14 +306,14 @@ final class LiveActivityManager {
         guard AppSettings.shared.liveActivitiesEnabled else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
+        guard !vehicle.isChinaKia else {
+            endActivity(for: vehicle)
+            return
+        }
         var type: LiveActivityType = .none
 
         if vehicle.debugLiveActivity {
             type = .debug
-        } else if status.evStatus?.charging == true || status.evStatus?.isWaitingForScheduledCharge == true {
-            // Waiting for the schedule gets the charging card too, showing
-            // when the charge starts.
-            type = .charging
         }
         // Note: Climate live activity removed due to infrequent updates making it a poor UX
 
@@ -402,7 +349,7 @@ final class LiveActivityManager {
             updatedState.chargingColorName = vehicle.chargingColorName
         }
 
-        await existingActivity.update(ActivityContent(state: updatedState, staleDate: Self.staleDate(for: status)))
+        await existingActivity.update(ActivityContent(state: updatedState, staleDate: Self.freshStaleDate()))
 
         // Refresh widgets to stay in sync with live activity
         WidgetCenter.shared.reloadAllTimelines()
@@ -455,7 +402,7 @@ final class LiveActivityManager {
         #if canImport(ActivityKit)
         guard AppSettings.shared.liveActivitiesEnabled else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        guard let status = createStatusFromVehicle(vehicle) else { return }
+        guard !vehicle.isChinaKia, let status = createStatusFromVehicle(vehicle) else { return }
 
         startOrUpdateActivity(
             for: vehicle,
@@ -489,18 +436,16 @@ final class LiveActivityManager {
 
             for _ in 1...3 {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                guard let account = vehicle.account else { break }
+                guard !vehicle.isChinaKia, let account = vehicle.account else { break }
                 try? await account.fetchAndUpdateVehicleStatus(for: vehicle, modelContext: modelContext)
 
-                if (type == .climate && vehicle.climateStatus?.airControlOn == true) ||
-                    (type == .charging && vehicle.evStatus?.charging == true) {
+                if type == .climate && vehicle.reportedAirOn == true {
                     break
                 }
             }
 
             // If state didn't change, end the activity after a delay
-            if (type == .climate && vehicle.climateStatus?.airControlOn != true) ||
-                (type == .charging && vehicle.evStatus?.charging != true) {
+            if type == .climate && vehicle.reportedAirOn != true {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 endActivity(for: vehicle)
             }
@@ -516,7 +461,7 @@ final class LiveActivityManager {
         return VehicleStatus(
             vin: vehicle.vin,
             gasRange: vehicle.gasRange,
-            evStatus: vehicle.evStatus,
+            evStatus: nil,
             location: location,
             lockStatus: lock,
             climateStatus: climate,
@@ -535,14 +480,6 @@ final class LiveActivityManager {
         #endif
     }
 
-    /// When the backend should start waking us for this status: the
-    /// expected charge start for a car waiting on its schedule (no point
-    /// polling a car that won't change for hours), now otherwise.
-    nonisolated static func wakeupStart(for status: VehicleStatus, now: Date = Date()) -> Date? {
-        guard let ev = status.evStatus, ev.isWaitingForScheduledCharge else { return nil }
-        return ev.expectedChargeStart(after: now)
-    }
-
     private func startOrUpdateActivity(
         for vehicle: BBVehicle,
         status: VehicleStatus,
@@ -551,24 +488,10 @@ final class LiveActivityManager {
         climatePresetIcon: String? = nil
     ) {
         #if canImport(ActivityKit)
-        var existingActivity = Self.activity(forVIN: vehicle.vin, vehicleId: vehicle.id)
-
-        // A long-running waiting card whose car has started charging gets
-        // replaced. In the foreground the app starts the new card itself.
-        // In the background it can't, and this runs as a side effect of
-        // the status fetch, before the wakeup handler has looked at the
-        // card: leave the card alone so the handler can replace it by push.
-        if let activity = existingActivity, type == .charging,
-           Self.shouldReplace(state: activity.content.state, with: status) {
-            guard Self.isAppActive else { return }
-            nonisolated(unsafe) let old = activity
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
-            existingActivity = nil
-        }
+        let existingActivity = Self.activity(forVIN: vehicle.vin, vehicleId: vehicle.id)
 
         if let activity = existingActivity {
             let currentState = activity.content.state
-            let wasWaiting = currentState.status.evStatus?.isWaitingForScheduledCharge == true
             var contentState = currentState
             contentState.status = status
             contentState.activityType = type
@@ -578,13 +501,7 @@ final class LiveActivityManager {
             contentState.chargingColorName = vehicle.chargingColorName
             nonisolated(unsafe) let activity = activity
             Task { @MainActor in
-                await activity.update(ActivityContent(state: contentState, staleDate: Self.staleDate(for: status)))
-            }
-            // Waiting holds the wakeups until the charge is due; charging
-            // wants them now. Re-register when that flips.
-            let isWaiting = status.evStatus?.isWaitingForScheduledCharge == true
-            if type == .charging, wasWaiting != isWaiting {
-                Task { await registerWithBackend(activityType: .charging, startAt: Self.wakeupStart(for: status)) }
+                await activity.update(ActivityContent(state: contentState, staleDate: Self.freshStaleDate()))
             }
         } else {
             let contentState = VehicleActivityAttributes.ContentState(
@@ -606,12 +523,12 @@ final class LiveActivityManager {
             do {
                 _ = try Activity.request(
                     attributes: attributes,
-                    content: ActivityContent(state: contentState, staleDate: Self.staleDate(for: status)),
+                    content: ActivityContent(state: contentState, staleDate: Self.freshStaleDate()),
                     pushType: nil // Updates come from the app itself, woken by the backend
                 )
                 // Register with backend for wakeup pushes with the activity type
                 Task {
-                    await registerWithBackend(activityType: type, startAt: Self.wakeupStart(for: status))
+                    await registerWithBackend(activityType: type)
                 }
             } catch {
                 AppLogger.liveActivity.error("Error requesting activity: \(error)")
@@ -628,11 +545,11 @@ final class LiveActivityManager {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (_, response) = try await DirectHTTPLog.data(for: request, account: nil, type: .liveActivity)
         return (response as? HTTPURLResponse)?.statusCode ?? 0
     }
 
-    private func registerWithBackend(activityType: LiveActivityType = .charging, startAt: Date? = nil) async {
+    private func registerWithBackend(activityType: LiveActivityType, startAt: Date? = nil) async {
         guard let deviceToken = deviceToken else {
             AppLogger.liveActivity.warning("No device token available for backend registration")
             return
@@ -643,7 +560,7 @@ final class LiveActivityManager {
         // app's polling — registering them just stuffs the wakeup
         // table with rows that don't need long-term refresh. The
         // backend now rejects them with 400 too.
-        guard activityType == .charging || activityType == .debug else {
+        guard activityType == .debug else {
             AppLogger.liveActivity.info(
                 "Skipping backend registration for short-lived activity type: \(activityType.rawValue, privacy: .public)"
             )
@@ -701,319 +618,15 @@ final class LiveActivityManager {
         #endif
     }
 
-    // MARK: - Push-to-start
-
-    private static let pushToStartTokenKey = "LiveActivityPushToStartToken"
-
-    /// The token the backend uses to start a card on this phone with a
-    /// push. iOS hands it out once the app has asked for it and may
-    /// rotate it; the latest is kept so a background wakeup can use it.
-    private(set) var pushToStartToken: String? = UserDefaults.standard.string(forKey: LiveActivityManager.pushToStartTokenKey)
-
-    /// Starts listening for push-to-start tokens. Call at launch.
-    func startObservingPushToStartTokens() {
-        #if canImport(ActivityKit)
-        guard !isObservingPushToStartTokens else { return }
-        isObservingPushToStartTokens = true
-        Task {
-            for await data in Activity<VehicleActivityAttributes>.pushToStartTokenUpdates {
-                let token = data.map { String(format: "%02x", $0) }.joined()
-                guard token != pushToStartToken else { continue }
-                pushToStartToken = token
-                UserDefaults.standard.set(token, forKey: Self.pushToStartTokenKey)
-                AppLogger.liveActivity.info("Push-to-start token: \(token.prefix(12), privacy: .public)...")
-            }
-        }
-        #endif
-    }
-
-    #if canImport(ActivityKit)
-    /// A stand-in status for a card the backend starts: no VIN, no
-    /// readings. It is all the backend ever sees, and the app replaces
-    /// it with the real status as soon as the card appears.
-    private static var placeholderStatus: VehicleStatus {
-        VehicleStatus(
-            vin: "",
-            evStatus: VehicleStatus.EVStatus(
-                charging: true,
-                chargeSpeed: 0,
-                evRange: .init(range: Distance(length: 0, units: .miles), percentage: 0),
-                chargeTime: .seconds(0)
-            ),
-            location: .init(latitude: 0, longitude: 0),
-            lockStatus: .unknown,
-            climateStatus: .init(
-                defrostOn: false,
-                airControlOn: false,
-                steeringWheelHeatingOn: false,
-                temperature: Temperature(value: 72, units: .fahrenheit)
-            )
-        )
-    }
-
-    /// Asks the backend to start a charging card with a push — the only
-    /// way to start one while the app is in the background — then fills
-    /// it in with `status` once it appears. What goes to the backend
-    /// identifies nothing: an empty name and VIN, the stand-in status, and
-    /// the vehicle's app-local id so the card can be matched up again.
-    /// Returns nil if there's no token or no card turns up in time.
-    private func startActivityByPush(
-        for vehicle: VehicleSnapshot,
-        status: VehicleStatus,
-        excluding excludedId: String? = nil
-    ) async -> Activity<VehicleActivityAttributes>? {
-        guard let token = pushToStartToken else {
-            AppLogger.liveActivity.warning("No push-to-start token; can't start a Live Activity from the background")
-            return nil
-        }
-
-        let attributes = VehicleActivityAttributes(vehicleName: "", vin: "", vehicleId: vehicle.id)
-        let placeholder = VehicleActivityAttributes.ContentState(
-            status: Self.placeholderStatus,
-            activityType: .charging,
-            activityState: .starting
-        )
-        do {
-            let encoder = JSONEncoder()
-            guard let attributesJSON = try JSONSerialization.jsonObject(with: encoder.encode(attributes)) as? [String: Any],
-                  let stateJSON = try JSONSerialization.jsonObject(with: encoder.encode(placeholder)) as? [String: Any] else {
-                return nil
-            }
-            let body: [String: Any] = [
-                "pushToStartToken": token,
-                "attributes": attributesJSON,
-                "contentState": stateJSON,
-                "staleDate": Int(Date().addingTimeInterval(10 * 60).timeIntervalSince1970),
-                "alert": ["title": "Charging Started", "body": "Your vehicle is charging."]
-            ]
-            let statusCode = try await postToBackend("liveactivity/start", body: body)
-            guard statusCode == 200 else {
-                AppLogger.liveActivity.error("Push-to-start request failed: \(statusCode)")
-                return nil
-            }
-        } catch {
-            AppLogger.liveActivity.error("Push-to-start request error: \(error)")
-            return nil
-        }
-
-        guard let activity = await Self.awaitNewActivity(vehicleId: vehicle.id, excluding: excludedId, timeout: 8) else {
-            AppLogger.liveActivity.warning("Push-started Live Activity didn't appear in time")
-            return nil
-        }
-
-        var state = placeholder
-        state.status = status
-        state.activityState = .running
-        state.vehicleName = vehicle.displayName
-        state.chargingColorName = vehicle.chargingColorName
-        state.startedAt = Date()
-        nonisolated(unsafe) let started = activity
-        await started.update(ActivityContent(state: state, staleDate: Self.staleDate(for: status)))
-        return activity
-    }
-
-    /// The first card for `vehicleId` other than `excludedId`, waiting up
-    /// to `timeout` seconds for the push to land.
-    private nonisolated static func awaitNewActivity(
-        vehicleId: UUID,
-        excluding excludedId: String?,
-        timeout: TimeInterval
-    ) async -> Activity<VehicleActivityAttributes>? {
-        if let existing = Activity<VehicleActivityAttributes>.activities.first(where: {
-            isPushStarted($0, vehicleId: vehicleId, excluding: excludedId)
-        }) {
-            return existing
-        }
-        let foundId: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                for await activity in Activity<VehicleActivityAttributes>.activityUpdates
-                    where isPushStarted(activity, vehicleId: vehicleId, excluding: excludedId) {
-                    return activity.id
-                }
-                return nil
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeout))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-        return Activity<VehicleActivityAttributes>.activities.first { activity in
-            if let foundId { return activity.id == foundId }
-            return isPushStarted(activity, vehicleId: vehicleId, excluding: excludedId)
-        }
-    }
-
-    private nonisolated static func isPushStarted(
-        _ activity: Activity<VehicleActivityAttributes>,
-        vehicleId: UUID,
-        excluding excludedId: String?
-    ) -> Bool {
-        activity.attributes.vehicleId == vehicleId && activity.attributes.vin.isEmpty && activity.id != excludedId
-    }
-    #endif
-
-    // MARK: - Nightly charge check
-
-    /// What the backend holds for the nightly check.
-    private struct NightlyRegistration: Codable, Equatable {
-        let pushToken: String
-        /// Local "HH:mm".
-        let time: String
-        let timeZone: String
-    }
-
-    private static let lastNightlyRegistrationKey = "LastNightlyRegistration"
-
-    /// The check time 5 minutes after the first EV's off-peak start, with
-    /// that vehicle's name, or nil when no EV reports an off-peak window.
-    static func defaultNightlyCheckTime(for vehicles: [BBVehicle]) -> (time: TimeOfDay, vehicleName: String, offPeakStart: TimeOfDay)? {
-        let first = vehicles
-            .filter { $0.fuelType.hasElectricCapability }
-            .sorted { $0.sortOrder < $1.sortOrder }
-            .first { $0.evStatus?.chargingSchedule?.offPeakEnabled == true }
-        guard let first, let start = first.evStatus?.chargingSchedule?.offPeakWindow.start else { return nil }
-        return (start.adding(minutes: 5), first.displayName, start)
-    }
-
-    /// The time the nightly check runs: the user's own, else 5 minutes
-    /// after the first EV's off-peak start, else 12:05 AM.
-    static func nightlyCheckTime(for vehicles: [BBVehicle]) -> TimeOfDay {
-        if let minutes = AppSettings.shared.nightlyChargeCheckMinutes {
-            return TimeOfDay(minutesSinceMidnight: minutes)
-        }
-        return defaultNightlyCheckTime(for: vehicles)?.time ?? TimeOfDay(hour: 0, minute: 5)
-    }
-
-    /// Brings the backend's nightly check in line with the settings:
-    /// registers (or re-times) it when on, removes it when off. Sends
-    /// nothing when the backend already has the same thing.
-    func syncNightlyCheck() async {
-        guard let deviceToken else { return }
+    private func syncNightlyCheck() async {
         let defaults = UserDefaults.standard
-        let lastSent = defaults.data(forKey: Self.lastNightlyRegistrationKey)
-            .flatMap { try? JSONDecoder().decode(NightlyRegistration.self, from: $0) }
-        let settings = AppSettings.shared
-
-        guard settings.liveActivitiesEnabled, settings.nightlyChargeCheckEnabled else {
-            guard lastSent != nil else { return }
-            do {
-                _ = try await postToBackend("nightly/unregister", body: ["pushToken": deviceToken])
-                defaults.removeObject(forKey: Self.lastNightlyRegistrationKey)
-                AppLogger.liveActivity.info("Nightly charge check off")
-            } catch {
-                AppLogger.liveActivity.error("Nightly unregister error: \(error)")
-            }
-            return
-        }
-
-        let vehicles = (try? appModelContainer?.mainContext.fetch(FetchDescriptor<BBVehicle>())) ?? []
-        let time = Self.nightlyCheckTime(for: vehicles)
-        let registration = NightlyRegistration(
-            pushToken: deviceToken,
-            time: String(format: "%02d:%02d", time.hour, time.minute),
-            timeZone: TimeZone.current.identifier
-        )
-        guard registration != lastSent else { return }
-
-        let body: [String: Any] = [
-            "pushToken": registration.pushToken,
-            "time": registration.time,
-            "timeZone": registration.timeZone
-        ]
+        let key = "LastNightlyRegistration"
+        guard let deviceToken, defaults.data(forKey: key) != nil else { return }
         do {
-            let statusCode = try await postToBackend("nightly", body: body)
-            guard statusCode == 200 else {
-                AppLogger.liveActivity.error("Nightly registration failed: \(statusCode)")
-                return
-            }
-            defaults.set(try JSONEncoder().encode(registration), forKey: Self.lastNightlyRegistrationKey)
-            AppLogger.liveActivity.info("Nightly charge check at \(registration.time, privacy: .public) \(registration.timeZone, privacy: .public)")
+            _ = try await postToBackend("nightly/unregister", body: ["pushToken": deviceToken])
+            defaults.removeObject(forKey: key)
         } catch {
-            AppLogger.liveActivity.error("Nightly registration error: \(error)")
-        }
-    }
-
-    /// The nightly push: for each EV, see whether it's charging and, if
-    /// it is and has no card, have the backend start one. Then tell the
-    /// backend whether to try again in 10 minutes (a car still waiting on
-    /// its schedule) or call it a night.
-    func handleNightlyCheckPush() async {
-        AppLogger.liveActivity.info("Handling nightly charge check...")
-        #if canImport(ActivityKit)
-        let settings = AppSettings.shared
-        guard settings.liveActivitiesEnabled, settings.nightlyChargeCheckEnabled,
-              ActivityAuthorizationInfo().areActivitiesEnabled,
-              let container = Self.backgroundContainer() else {
-            await acknowledgeNightlyCheck(outcome: "disabled")
-            return
-        }
-
-        let targets: [(vin: String, id: UUID)] = {
-            let context = ModelContext(container)
-            let vehicles = (try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []
-            return vehicles
-                .filter { $0.fuelType.hasElectricCapability && $0.account != nil }
-                .sorted { $0.sortOrder < $1.sortOrder }
-                .map { ($0.vin, $0.id) }
-        }()
-
-        var anyCharging = false
-        var anyWaiting = false
-        for target in targets {
-            do {
-                guard let fetched = try await updateVehicleStatus(
-                    vin: target.vin, vehicleId: target.id, container: container
-                ) else { continue }
-                var (status, vehicle) = fetched
-
-                // The cached status may predate the charge starting (the
-                // car doesn't always report it). If it still says waiting
-                // and is older than the expected start, ask the car itself.
-                if let ev = status.evStatus, ev.isWaitingForScheduledCharge,
-                   let start = ev.expectedChargeStart(after: (status.syncDate ?? status.lastUpdated).addingTimeInterval(-60)),
-                   (status.syncDate ?? status.lastUpdated) < start, start <= Date(),
-                   let live = try await updateVehicleStatus(
-                       vin: target.vin, vehicleId: target.id, container: container, cached: false
-                   ) {
-                    (status, vehicle) = live
-                }
-
-                guard let ev = status.evStatus else { continue }
-                if ev.charging {
-                    anyCharging = true
-                    if Self.activity(forVIN: vehicle.vin, vehicleId: vehicle.id) != nil {
-                        await refreshOrRetireActivity(for: vehicle, status: status)
-                    } else {
-                        _ = await startActivityByPush(for: vehicle, status: status)
-                    }
-                } else if ev.isWaitingForScheduledCharge {
-                    anyWaiting = true
-                }
-            } catch {
-                AppLogger.liveActivity.error("Nightly check failed for \(target.vin.prefix(8), privacy: .public): \(error)")
-                anyWaiting = true // try again on the next attempt
-            }
-        }
-
-        if anyCharging {
-            await registerWithBackend(activityType: .charging)
-        }
-        // Still waiting: let the backend's next attempt look again.
-        if anyCharging || !anyWaiting {
-            await acknowledgeNightlyCheck(outcome: anyCharging ? "charging" : "notCharging")
-        }
-        #endif
-    }
-
-    private func acknowledgeNightlyCheck(outcome: String) async {
-        guard let deviceToken else { return }
-        do {
-            _ = try await postToBackend("nightly/ack", body: ["pushToken": deviceToken, "outcome": outcome])
-        } catch {
-            AppLogger.liveActivity.error("Nightly ack error: \(error)")
+            AppLogger.liveActivity.error("Nightly unregister error: \(error)")
         }
     }
 }
@@ -1029,12 +642,10 @@ public enum LiveActivityType: String, Codable, Hashable, Sendable {
 
     public func message(for state: LiveActivityState) -> String {
         switch (self, state) {
-        case (.climate, .starting): return "Starting Climate..."
-        case (.climate, .running): return "Climate Active"
-        case (.climate, .failed): return "Climate Failed"
-        case (.charging, .starting): return "Starting Charge..."
-        case (.charging, .running): return "Charging"
-        case (.charging, .failed): return "Charge Failed"
+        case (.climate, .starting): return "正在启动空调…"
+        case (.climate, .running): return "空调运行中"
+        case (.climate, .failed): return "空调启动失败"
+        case (.charging, _): return "活动已结束"
         case (.debug, .starting): return "Debug Starting..."
         case (.debug, .running): return "Debug Active"
         case (.debug, .failed): return "Debug Failed"

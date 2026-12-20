@@ -42,7 +42,7 @@ struct HTTPLogDetailView: View {
                 details: [
                     "Method": log.method,
                     "URL": log.url,
-                    "Timestamp": DateFormatter.httpLogFormatter.string(from: log.timestamp),
+                    "记录时间（北京时间）": ChinaDisplayTime.record(log.timestamp, seconds: true),
                     "Duration": String(format: "%.2f seconds", log.duration)
                 ],
                 headers: log.requestHeaders,
@@ -148,7 +148,7 @@ struct HTTPLogContentView: View {
     @State private var showingShareSheet = false
 
     var body: some View {
-        List {
+        DSList {
             Section("\(title) Details") {
                 ForEach(Array(details.sorted(by: { $0.key < $1.key })), id: \.key) { element in
                     TapToCopyRow(label: element.key, value: element.value, copiedMessage: $copiedMessage)
@@ -177,7 +177,7 @@ struct HTTPLogContentView: View {
                             showingShareSheet = true
                         }
                         .labelStyle(.iconOnly)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(DSColor.accent)
                     }
                 }
             }
@@ -197,7 +197,7 @@ struct HTTPLogStackTraceView: View {
     }
 
     var body: some View {
-        List {
+        DSList {
             Section {
                 StackTraceView(
                     log: log,
@@ -219,7 +219,7 @@ struct HTTPLogStackTraceView: View {
                         Label("Actions", systemImage: "ellipsis.circle")
                             .labelStyle(.iconOnly)
                     }
-                    .foregroundColor(.blue)
+                    .foregroundStyle(DSColor.accent)
                 }
             }
         }
@@ -283,16 +283,6 @@ struct TapToCopyRow: View {
             }
         }
     }
-}
-
-// Date formatter extension
-private extension DateFormatter {
-    static let httpLogFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .medium
-        return formatter
-    }()
 }
 
 #Preview {

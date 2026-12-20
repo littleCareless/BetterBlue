@@ -1,154 +1,131 @@
-//
-//  TopControlsView.swift
-//  BetterBlue
-//
-//  下拉变身态：上帝视角车模 + 两排宫格快捷控制。
-//
-//  This is a place, not a transient overlay: it stays until the user
-//  swipes the car up or taps 收起. The bottom sheet never changes
-//  height for it — the page itself becomes the console.
-//
-
+import BetterBlueKit
 import SwiftUI
 
-struct TopControlsView: View {
+/// Anchored above the card list. The first four actions never leave the view tree.
+/// No height animation, clipping mask or scroll offset participates in revealing a row.
+struct VehicleConsolePanel: View {
     let vin: String
-    let vehicleName: String
-    var tireStates: [VehicleHeroCard.StatusChip.State] = []
-    var hasWarning = false
-    let palette: [VehicleQuickCommand]
     @Binding var slots: [String]
+    @Binding var isEditing: Bool
+    let palette: [VehicleQuickCommand]
+    let progress: CGFloat
+    let runningCommandID: String?
+    let handleTopGap: CGFloat
     let onRun: (VehicleQuickCommand) -> Void
     let onCollapse: () -> Void
 
-    @State private var isEditing = false
-    @State private var selectedSlot: Int?
-    @State private var isDraggingCar = false
+    @State private var draggedCommandID: String?
+    @State private var draftSlots: [String] = []
 
-    private var placedIDs: Set<String> {
-        Set(slots.filter { !$0.isEmpty })
+    enum Layout {
+        static let homeButtonDiameter: CGFloat = 66
+        static let consoleButtonDiameter: CGFloat = 62
+        static let firstRowHeight: CGFloat = 92
+        static let secondRowTopGap: CGFloat = 10
+        static let secondRowHeight: CGFloat = 88
+        static let editButtonTopGap: CGFloat = 16
+        static let editButtonHeight: CGFloat = 36
+        static let handleHeight: CGFloat = 18
+        static let spacing: CGFloat = 8
+        static let homeFootprint = handleHeight + spacing + homeButtonDiameter
+        static let minimumEditingHeight = handleHeight + spacing + firstRowHeight
+            + secondRowTopGap + secondRowHeight + editButtonTopGap + editButtonHeight
+    }
+
+    private var order: [String] { isEditing ? draftSlots : slots }
+    private var reveal: CGFloat {
+        // Start after the cards have cleared the first row. This is an absolute
+        // function of the same gesture sample in either direction.
+        let t = min(1, max(0, (progress - 0.10) / 0.90))
+        return t * t * (3 - 2 * t)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-
-            Spacer(minLength: DSSpacing.sm)
-
-            VehicleTopView(tireStates: tireStates, hasWarning: hasWarning)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 20)
-                        .onChanged { value in
-                            isDraggingCar = true
-                            if value.translation.height < -70 {
-                                isDraggingCar = false
-                                onCollapse()
-                            }
-                        }
-                        .onEnded { _ in isDraggingCar = false }
-                )
-                .accessibilityLabel("车辆俯视图，向上滑动收起控制台")
-
-            Spacer(minLength: DSSpacing.sm)
-
-            QuickCommandGrid(
-                slots: slots,
-                palette: palette,
-                isEditing: isEditing,
-                selectedSlot: $selectedSlot,
-                onRun: onRun,
-                slotsBinding: $slots
-            )
-            .animation(.easeInOut(duration: 0.18), value: isEditing)
-
-            if isEditing {
-                QuickCommandPalette(palette: palette, placedIDs: placedIDs) { command in
-                    assign(command)
-                }
-                .padding(.top, DSSpacing.sm)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
-            footer
-        }
-        .padding(.horizontal, DSSpacing.pageMargin)
-        .padding(.top, DSSpacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DSColor.surface)
-        .onChange(of: slots) { _, new in
-            QuickCommandSlots.save(new, vin: vin)
-        }
-    }
-
-    // MARK: - Pieces
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(isEditing ? "编辑快捷控制" : "快捷控制")
-                    .dsText(DSTypography.title)
-                Text(isEditing ? "点选坑位后从下方选择功能，也可长按拖动排序" : vehicleName)
-                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: DSSpacing.sm)
             Button(action: onCollapse) {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(DSColor.textSecondary)
-                    .frame(width: 36, height: 36)
-                    .background(DSColor.surfaceElevated, in: Circle())
+                Capsule()
+                    .fill(DSColor.textTertiary.opacity(0.65))
+                    .frame(width: 42, height: 4)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Layout.handleHeight)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(DSButtonPressStyle())
-            .accessibilityLabel("收起快捷控制")
-        }
-    }
+            .buttonStyle(.plain)
+            .disabled(progress == 0)
+            .padding(.bottom, Layout.spacing)
 
-    private var footer: some View {
-        HStack {
-            Spacer()
-            Button {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) {
-                    isEditing.toggle()
-                    if !isEditing { selectedSlot = nil }
-                }
-            } label: {
-                Text(isEditing ? "完成" : "编辑")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(isEditing ? DSColor.textOnAccent : DSColor.textPrimary)
-                    .padding(.horizontal, DSSpacing.lg)
-                    .padding(.vertical, 9)
-                    .background(
-                        isEditing ? DSColor.accent : DSColor.surfaceElevated,
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().stroke(
-                            isEditing ? .clear : DSColor.border,
-                            lineWidth: 1
-                        )
-                    )
+            row(at: 0)
+                .frame(height: Layout.firstRowHeight, alignment: .top)
+                .allowsHitTesting(progress == 0 || progress == 1)
+
+            if reveal > 0 {
+                row(at: QuickCommandSlots.rowSize)
+                    .frame(height: Layout.secondRowHeight, alignment: .top)
+                    .padding(.top, Layout.secondRowTopGap)
+                    .opacity(Double(reveal))
+                    .offset(y: -18 * (1 - reveal))
+                    .allowsHitTesting(progress == 1)
+                    .accessibilityHidden(progress < 1)
+                    .transition(.identity)
             }
-            .buttonStyle(DSButtonPressStyle())
-            Spacer()
+
+            if progress == 1 {
+                editButton
+                    .padding(.top, Layout.editButtonTopGap)
+                    .transition(.identity)
+            }
         }
-        .padding(.top, DSSpacing.md)
+        .environment(\.controlVehicleVIN, vin)
+        .fixedSize(horizontal: false, vertical: true)
+        .offset(y: handleTopGap)
+        .onChange(of: slots) { _, value in QuickCommandSlots.save(value, vin: vin) }
+        .onChange(of: progress) { _, value in
+            if value < 1 && isEditing { isEditing = false; draggedCommandID = nil }
+        }
+        .onChange(of: vin) { _, _ in
+            isEditing = false
+            draggedCommandID = nil
+        }
     }
 
-    // MARK: - Editing
-
-    private func assign(_ command: VehicleQuickCommand) {
-        // 有选中的坑位就替换它；否则放进第一个空位。
-        var next = slots
-        if let index = selectedSlot, index < next.count {
-            next[index] = command.id
-        } else if let empty = next.firstIndex(where: { $0.isEmpty }) {
-            next[empty] = command.id
-        } else if let last = next.indices.last {
-            next[last] = command.id
-        }
-        slots = next
+    private func row(at index: Int) -> some View {
+        let diameter = index == 0
+            ? Layout.homeButtonDiameter + (Layout.consoleButtonDiameter - Layout.homeButtonDiameter) * progress
+            : Layout.consoleButtonDiameter
+        return QuickCommandGrid(
+            slots: order, startIndex: index, palette: palette, isEditing: isEditing,
+            onRun: onRun, slotsBinding: $draftSlots, draggedCommandID: $draggedCommandID,
+            onDropCommitted: commitDraftOrder, runningCommandID: runningCommandID,
+            diameter: diameter,
+            titleOpacity: index == 0 ? Double(reveal) : 1
+        )
     }
+
+    private func commitDraftOrder() {
+        guard isEditing, draftSlots != slots else { return }
+        slots = draftSlots
+    }
+
+    private var editButton: some View {
+        Button(isEditing ? "完成" : "编辑快捷键") {
+            if isEditing {
+                commitDraftOrder()
+            } else {
+                draftSlots = slots
+            }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                isEditing.toggle()
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(isEditing ? Color.white : DSColor.textPrimary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular.tint(isEditing ? DSColor.accent : nil).interactive(), in: Capsule())
+        .disabled(runningCommandID != nil)
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .frame(height: Layout.editButtonHeight)
+    }
+
 }

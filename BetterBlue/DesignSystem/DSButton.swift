@@ -2,11 +2,6 @@
 //  DSButton.swift
 //  BetterBlue
 //
-//  Three buttons and no more: a filled primary, an outlined secondary,
-//  and a circular glyph for the quick actions. Presses are a small
-//  scale change plus a slight dim — no bounce, no ripple.
-//
-
 import SwiftUI
 
 // MARK: - Primary
@@ -43,25 +38,20 @@ struct DSPrimaryButton: View {
                         .font(.system(size: 15, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .font(.body.weight(.semibold))
             }
+            .frame(maxWidth: .infinity)
             .foregroundStyle(DSColor.textOnAccent)
-            .padding(.horizontal, DSSpacing.xl)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(DSColor.accent)
-            )
-            .opacity(isEnabled ? 1 : 0.4)
         }
-        .buttonStyle(DSButtonPressStyle())
+        .controlSize(.large)
+        .buttonStyle(.glassProminent)
         .disabled(!isEnabled || isBusy)
     }
 }
 
 // MARK: - Secondary
 
-/// An outlined button for everything that isn't the primary action.
+/// A glass button for everything that isn't the primary action.
 struct DSSecondaryButton: View {
     let title: String
     var systemImage: String?
@@ -93,22 +83,12 @@ struct DSSecondaryButton: View {
                         .font(.system(size: 15, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .font(.body.weight(.semibold))
             }
             .foregroundStyle(DSColor.textPrimary)
-            .padding(.horizontal, DSSpacing.lg)
-            .frame(minHeight: 44)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(DSColor.surfaceElevated)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(DSColor.border, lineWidth: 1)
-            )
-            .opacity(isEnabled ? 1 : 0.4)
         }
-        .buttonStyle(DSButtonPressStyle())
+        .controlSize(.large)
+        .buttonStyle(.glass)
         .disabled(!isEnabled || isBusy)
     }
 }
@@ -132,11 +112,6 @@ struct DSIconButton: View {
         Button(action: action) {
             VStack(spacing: DSSpacing.xs) {
                 ZStack {
-                    Circle()
-                        .fill(isActive ? DSColor.accentSoft : DSColor.surfaceElevated)
-                    Circle()
-                        .stroke(isActive ? DSColor.accent.opacity(0.45) : DSColor.border,
-                                lineWidth: 1)
                     if isBusy {
                         ProgressView()
                             .controlSize(.small)
@@ -149,6 +124,7 @@ struct DSIconButton: View {
                     }
                 }
                 .frame(width: diameter, height: diameter)
+                .glassEffect(.regular.tint(isActive ? DSColor.accentSoft : nil).interactive(), in: .circle)
                 if let title {
                     Text(title)
                         .font(DSTypography.label)
@@ -158,21 +134,9 @@ struct DSIconButton: View {
                 }
             }
         }
-        .buttonStyle(DSButtonPressStyle())
+        .buttonStyle(.plain)
         .disabled(!isEnabled || isBusy)
         .accessibilityLabel(title ?? systemImage)
-    }
-}
-
-// MARK: - Press feedback
-
-/// Scale to 0.96 and dim slightly on press. Deliberately short.
-struct DSButtonPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -189,7 +153,6 @@ struct DSCircleGlyphButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle().fill(DSColor.fillSoft)
                 if isBusy {
                     ProgressView().controlSize(.small).tint(tint)
                 } else {
@@ -198,9 +161,10 @@ struct DSCircleGlyphButton: View {
                         .foregroundStyle(tint)
                 }
             }
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
+            .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(DSButtonPressStyle())
+        .buttonStyle(.plain)
         .disabled(isBusy)
     }
 }

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA7012D4F6EC473FA520EA12 /* UnityFramework.framework in Embed Unity vehicle scene */ = {isa = PBXBuildFile; fileRef = AA7012D4F6EC473FA520EA13 /* UnityFramework.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		ED4A2D962E6135720071A54A /* BetterBlueWatch Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = ED4A2D762E61356F0071A54A /* BetterBlueWatch Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		ED51C8972E706FCB0072B90D /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = ED51C8952E706FCB0072B90D /* LICENSE */; };
 		ED51C8982E706FCB0072B90D /* README.md in Resources */ = {isa = PBXBuildFile; fileRef = ED51C8962E706FCB0072B90D /* README.md */; };
@@ -48,6 +49,17 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		AA7012D4F6EC473FA520EA11 /* Embed Unity vehicle scene */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				AA7012D4F6EC473FA520EA12 /* UnityFramework.framework in Embed Unity vehicle scene */,
+			);
+			name = "Embed Unity vehicle scene";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		ED4A2D9A2E6135720071A54A /* Embed Watch Content */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -84,6 +96,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AA7012D4F6EC473FA520EA13 /* UnityFramework.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UnityFramework.framework; path = UnityVehicle/Runtime/UnityFramework.framework; sourceTree = SOURCE_ROOT; };
 		ED37F0242DFB4E4F00C02398 /* BetterBlue.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BetterBlue.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED3C6FBD2F1DE24400243322 /* handler.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = handler.js; sourceTree = "<group>"; };
 		ED3C7D402F1DE24400243322 /* package.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = package.json; sourceTree = "<group>"; };
@@ -112,6 +125,7 @@
 				Models/SharedModelContainer.swift,
 				Models/Vehicle.swift,
 				Models/VehicleButtonAction.swift,
+				Models/VehicleRefreshCoordinator.swift,
 				Utility/AnimationExtensions.swift,
 				Utility/APIClientFactory.swift,
 				Utility/AppIdentifiers.swift,
@@ -164,6 +178,7 @@
 				Models/SharedModelContainer.swift,
 				Models/Vehicle.swift,
 				Models/VehicleButtonAction.swift,
+				Models/VehicleRefreshCoordinator.swift,
 				Utility/AnimationExtensions.swift,
 				Utility/APIClientFactory.swift,
 				Utility/AppIdentifiers.swift,
@@ -183,7 +198,6 @@
 				Utility/TemperatureDisplay.swift,
 				Utility/VehicleUtility.swift,
 				Utility/ViewExtensions.swift,
-				Views/Components/EVChargingProgressView.swift,
 				Views/Components/VehicleStatusSection.swift,
 			);
 			target = ED7054842E61F57000CA7926 /* WidgetExtension */;
@@ -212,6 +226,7 @@
 				Models/SharedModelContainer.swift,
 				Models/Vehicle.swift,
 				Models/VehicleButtonAction.swift,
+				Models/VehicleRefreshCoordinator.swift,
 				Utility/AnimationExtensions.swift,
 				Utility/APIClientFactory.swift,
 				Utility/AppIdentifiers.swift,
@@ -398,6 +413,7 @@
 		EDC9B1CD2DFC677000C602F4 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				AA7012D4F6EC473FA520EA13 /* UnityFramework.framework */,
 				ED7054862E61F57000CA7926 /* WidgetKit.framework */,
 				ED7054882E61F57000CA7926 /* SwiftUI.framework */,
 			);
@@ -416,6 +432,7 @@
 				ED37F0222DFB4E4F00C02398 /* Resources */,
 				ED4A2D9A2E6135720071A54A /* Embed Watch Content */,
 				ED7054972E61F57100CA7926 /* Embed Foundation Extensions */,
+				AA7012D4F6EC473FA520EA11 /* Embed Unity vehicle scene */,
 			);
 			buildRules = (
 			);
@@ -765,7 +782,7 @@
 		ED37F0332DFB4E5100C02398 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = BetterBlueIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "$(BB_ENT_APP)";
 				CODE_SIGN_STYLE = Automatic;
@@ -774,10 +791,12 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BetterBlue/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSApplicationQueriesSchemes = "comgooglemaps waze maps";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "BetterBlue saves surround view photos to your photo library when you choose Save Image.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "使用手机位置查找附近 5 公里内的加油站并获取当地天气。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描加油站二维码，确认后打开网页。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "选择保存图片时，驰弦会将环视照片存入相册。";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -790,6 +809,7 @@
 				);
 				MARKETING_VERSION = 2026.11.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BB_BUNDLE_ID_PREFIX).BetterBlue";
+				SWIFT_OBJC_BRIDGING_HEADER = "BetterBlue/VehicleScene/Unity/UnityHost-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
@@ -800,7 +820,7 @@
 		ED37F0342DFB4E5100C02398 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = BetterBlueIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "$(BB_ENT_APP)";
 				CODE_SIGN_STYLE = Automatic;
@@ -809,10 +829,12 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BetterBlue/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSApplicationQueriesSchemes = "comgooglemaps waze maps";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "BetterBlue saves surround view photos to your photo library when you choose Save Image.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "使用手机位置查找附近 5 公里内的加油站并获取当地天气。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描加油站二维码，确认后打开网页。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "选择保存图片时，驰弦会将环视照片存入相册。";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -825,6 +847,7 @@
 				);
 				MARKETING_VERSION = 2026.11.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BB_BUNDLE_ID_PREFIX).BetterBlue";
+				SWIFT_OBJC_BRIDGING_HEADER = "BetterBlue/VehicleScene/Unity/UnityHost-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
@@ -843,7 +866,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BetterBlueWatch-Watch-App-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "$(BB_BUNDLE_ID_PREFIX).BetterBlue";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -877,7 +900,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BetterBlueWatch-Watch-App-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "$(BB_BUNDLE_ID_PREFIX).BetterBlue";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -910,7 +933,7 @@
 				CURRENT_PROJECT_VERSION = 75;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Widget/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -942,7 +965,7 @@
 				CURRENT_PROJECT_VERSION = 75;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Widget/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BetterBlue;
+				INFOPLIST_KEY_CFBundleDisplayName = "驰弦";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;

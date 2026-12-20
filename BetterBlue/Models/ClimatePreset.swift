@@ -21,12 +21,12 @@ class ClimatePreset: Identifiable {
     @Relationship(inverse: \BBVehicle.climatePresets) var vehicle: BBVehicle?
 
     static let availableIcons: [(icon: String, name: String)] = [
-        ("fan", "Fan"),
-        ("thermometer", "Thermometer"),
-        ("snowflake", "Snowflake"),
-        ("sun.max", "Sun"),
-        ("wind", "Wind"),
-        ("cloud.snow", "Snow")
+        ("fan", "风扇"),
+        ("thermometer", "温度计"),
+        ("snowflake", "雪花"),
+        ("sun.max", "阳光"),
+        ("wind", "清风"),
+        ("cloud.snow", "降雪")
     ]
 
     init(name: String,

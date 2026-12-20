@@ -26,9 +26,9 @@ struct BetterBlueWidget: Widget {
             VehicleWidgetEntryView(entry: entry)
         }
         .contentMarginsDisabled() // Here
-        .configurationDisplayName("Vehicle Control")
-        .description("Quick controls for your vehicle. Use Edit Widget to select a different vehicle.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .configurationDisplayName("我的凯酷")
+        .description("查看油量和车况，各尺寸均可同步首页快捷操作。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
@@ -157,27 +157,6 @@ struct ClimateStopControlWidget: ControlWidget {
 }
 
 @available(iOS 18, *)
-struct StartChargeControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        AppIntentControlConfiguration(
-            kind: "com.betterblue.charge.start",
-            intent: StartChargeControlIntent.self
-        ) { intent in
-            ControlWidgetButton(action: intent) {
-                if intent.vehicle != nil {
-                    Label("Start Charge", systemImage: "bolt.fill")
-                } else {
-                    Label("Select Vehicle", systemImage: "bolt.fill")
-                }
-            }
-        }
-        .promptsForUserConfiguration()
-        .displayName("Start Charge")
-        .description("Start charging from Control Center")
-    }
-}
-
-@available(iOS 18, *)
 struct SurroundViewControlWidget: ControlWidget {
     var body: some ControlWidgetConfiguration {
         AppIntentControlConfiguration(
@@ -195,26 +174,5 @@ struct SurroundViewControlWidget: ControlWidget {
         .promptsForUserConfiguration()
         .displayName("Request Surround View")
         .description("Ask your vehicle for fresh 360° photos from Control Center")
-    }
-}
-
-@available(iOS 18, *)
-struct StopChargeControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        AppIntentControlConfiguration(
-            kind: "com.betterblue.charge.stop",
-            intent: StopChargeControlIntent.self
-        ) { intent in
-            ControlWidgetButton(action: intent) {
-                if intent.vehicle != nil {
-                    Label("Stop Charge", systemImage: "bolt.slash.fill")
-                } else {
-                    Label("Select Vehicle", systemImage: "bolt.slash.fill")
-                }
-            }
-        }
-        .promptsForUserConfiguration()
-        .displayName("Stop Charge")
-        .description("Stop charging from Control Center")
     }
 }

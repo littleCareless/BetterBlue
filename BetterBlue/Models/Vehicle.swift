@@ -10,33 +10,6 @@ import Foundation
 import SwiftData
 import SwiftUI
 
-/// User preference for charge port type (affects DC plug icon display)
-enum ChargePortType: String, Codable, CaseIterable {
-    case ccs1 = "CCS1"
-    case ccs2 = "CCS2"
-    case nacs = "NACS"
-
-    var displayName: String {
-        rawValue
-    }
-
-    var dcPlugIcon: String {
-        switch self {
-        case .ccs1: return "ev.plug.dc.ccs1"
-        case .ccs2: return "ev.plug.dc.ccs2"
-        case .nacs: return "ev.plug.dc.nacs"
-        }
-    }
-
-    var acPlugIcon: String {
-        switch self {
-        case .ccs1: return "ev.plug.ac.type.1"
-        case .ccs2: return "ev.plug.ac.type.2"
-        case .nacs: return "ev.plug.dc.nacs"
-        }
-    }
-}
-
 @Model
 class BBVehicle {
     var id: UUID = UUID()
@@ -54,26 +27,45 @@ class BBVehicle {
     /// climate codec needs this threaded through every `toVehicle()` —
     /// dropping it here regresses MY2020+ cars onto the wrong scale.
     var modelYear: Int?
+    var plateNo: String?
+    var bleFunc: String?
+    var nicknamePlate: String?
+    var projectNm: String?
+    var bodyType: String?
+    var carImageURL: String?
+    var modelName: String?
+    var cabinFeatureNames: [String]?
+    var profileFetchedAt: Date?
+    var chinaProfileSnapshot: Data?
+    @Transient var checkedLegacyProfile: String?
 
     // VehicleStatus fields (all optional since status might not be fetched)
     var lastUpdated: Date?
     var syncDate: Date?
+    var lastSuccessfulStatusFetch: Date?
+    var reportedOnline: Bool?
     var gasRange: VehicleStatus.FuelRange?
     var evStatus: VehicleStatus.EVStatus?
     var location: VehicleStatus.Location?
+    var locationFetchedAt: Date?
+    var lastLiveLockAt: Date?
     var lockStatus: VehicleStatus.LockStatus?
     var climateStatus: VehicleStatus.ClimateStatus?
+    var cabinStatus: VehicleStatus.CabinStatus?
 
     // Additional status fields
     var battery12V: Int?
     var doorOpen: VehicleStatus.DoorStatus?
+    var windowOpen: VehicleStatus.WindowStatus?
     var trunkOpen: Bool?
     var hoodOpen: Bool?
+    var sunroofOpen: Bool?
     var tirePressureWarning: VehicleStatus.TirePressureWarning?
     /// Accessory power. True whenever the vehicle is "on" — the engine
     /// running in an ICE car, or the high-voltage system live in an EV —
     /// which makes it the one on/off signal that covers both powertrains.
     var accessoryOn: Bool?
+    var engineOn: Bool?
 
     // Custom name and visibility (kept separate for easier queries)
     var customName: String?
@@ -92,7 +84,7 @@ class BBVehicle {
     /// resolving. New vehicles stay on "default" (adaptive on the widget).
     var backgroundColorName: String = "default"
     var watchBackgroundColorName: String = "charcoal"
-    var chargePortTypeRaw: String = ChargePortType.ccs1.rawValue
+    var chargePortTypeRaw: String = "CCS1"
     var debugConfiguration: BBDebugConfiguration?
     var debugLiveActivity: Bool = false
 
@@ -155,11 +147,6 @@ class BBVehicle {
     // `nil` = trust the inferred value (default behaviour).
     var fuelTypeOverrideRaw: String?
 
-    var chargePortType: ChargePortType {
-        get { ChargePortType(rawValue: chargePortTypeRaw) ?? .ccs1 }
-        set { chargePortTypeRaw = newValue.rawValue }
-    }
-
     /// Whether this vehicle is assumed to have surround-view hardware,
     /// absent a user override. Surround view is a newer-generation
     /// feature, so gate on generation: gen1/gen2 vehicles don't have it,
@@ -190,25 +177,6 @@ class BBVehicle {
         return surroundViewEnabled
     }
 
-    /// Whether to offer the charging schedule screen: an EV whose
-    /// account's API can write schedules.
-    @MainActor
-    var showsChargingSchedule: Bool {
-        fuelType.hasElectricCapability && account?.supportsChargingSchedule == true
-    }
-
-    /// User override for the inferred powertrain. `nil` means "use
-    /// whatever the API/self-heal decided". Setting it to a non-nil
-    /// value pins `fuelType` to that choice; clearing it (set to nil)
-    /// returns control to the inferred value.
-    var fuelTypeOverride: FuelType? {
-        get {
-            guard let raw = fuelTypeOverrideRaw else { return nil }
-            return FuelType(rawValue: raw)
-        }
-        set { fuelTypeOverrideRaw = newValue?.rawValue }
-    }
-
     /// Effective "show climate duration picker" decision. Reads the
     /// override when pinned, otherwise infers from generation + region:
     /// generation-3+ vehicles honor the duration field globally, and
@@ -223,18 +191,14 @@ class BBVehicle {
         return account?.regionEnum != .usa
     }
 
-    /// Powertrain that the rest of the app should use. Reads the
-    /// override when the user has pinned one, otherwise falls back to
-    /// the self-healed `fuelTypeRaw`. The setter still writes to
-    /// `fuelTypeRaw` so the inferred value continues to track API
-    /// hints — clearing the override later just reveals whatever the
-    /// inference has converged on.
-    var fuelType: FuelType {
-        get {
-            if let override = fuelTypeOverride { return override }
-            return FuelType(rawValue: fuelTypeRaw) ?? .gas
-        }
-        set { fuelTypeRaw = newValue.rawValue }
+    var fuelType: FuelType { .gas }
+
+    var isChinaKia: Bool {
+        account?.brandEnum == .kia && account?.regionEnum == .china
+    }
+
+    var reportedAirOn: Bool? {
+        isChinaKia ? cabinStatus?.running(for: fuelType) : climateStatus?.airControlOn
     }
 
     var maybeMarketOptions: VehicleMarketOptions? = nil
@@ -255,8 +219,9 @@ class BBVehicle {
         vin = vehicle.vin
         regId = vehicle.regId
         model = vehicle.model
+        bleFunc = vehicle.bleFunc
+        nicknamePlate = vehicle.nicknamePlate
         accountId = vehicle.accountId
-        fuelType = vehicle.fuelType
         generation = vehicle.generation
         odometer = vehicle.odometer
         modelYear = vehicle.modelYear
@@ -272,8 +237,10 @@ class BBVehicle {
         climateStatus = nil
         battery12V = nil
         doorOpen = nil
+        windowOpen = nil
         trunkOpen = nil
         hoodOpen = nil
+        sunroofOpen = nil
         tirePressureWarning = nil
 
         customName = nil
@@ -288,111 +255,49 @@ class BBVehicle {
 // MARK: - Status Management
 
 extension BBVehicle {
-    /// Apply the off-axis-range cleanup that follows from a fuel-type
-    /// override change. Call after the user picks a new override (or
-    /// clears it). `updateStatus` already gates writes on the effective
-    /// `fuelType`, but stale `gasRange`/`evStatus` set BEFORE the
-    /// override was applied won't go away on their own — this method
-    /// nukes the irrelevant fields up-front so the UI updates without
-    /// waiting for the next status fetch.
     @MainActor
-    func normalizeRangesForCurrentFuelType() {
-        switch fuelType {
-        case .gas:
-            evStatus = nil
-        case .electric:
-            gasRange = nil
-        case .phev:
-            // PHEV legitimately keeps both — nothing to clear.
-            break
-        }
-    }
-
-    /// Returns true when `to` is more specific than `from` along the
-    /// `gas → electric → phev` axis. Used by `updateStatus` to one-way
-    /// upgrade a misclassified `fuelType` once a status payload reveals
-    /// the real powertrain — without ever demoting (e.g. a PHEV momentarily
-    /// returning evStatus only shouldn't flip back to electric).
-    fileprivate func isFuelTypeUpgrade(from: FuelType, to: FuelType) -> Bool {
-        switch (from, to) {
-        case (.gas, .electric), (.gas, .phev), (.electric, .phev):
-            return true
-        default:
-            return false
-        }
+    @discardableResult
+    func applyFetchedStatus(_ status: VehicleStatus, fetchedAt: Date = .now) -> Bool {
+        lastSuccessfulStatusFetch = fetchedAt
+        if let syncDate, let incoming = status.syncDate, incoming < syncDate { return false }
+        updateStatus(with: status)
+        return true
     }
 
     @MainActor
     func updateStatus(with status: VehicleStatus) {
+        if let syncDate, let incoming = status.syncDate, incoming < syncDate { return }
         // Wake up any waiting status change tasks (cancel them so they can restart immediately)
         wakeUpStatusWaiters()
 
         // Update all fields with the merged status
         lastUpdated = status.lastUpdated
-        syncDate = status.syncDate
+        if isChinaKia || status.syncDate != nil { syncDate = status.syncDate }
+        if let online = status.reportedOnline { reportedOnline = online }
 
-        // ----- Self-heal `fuelType` from status payload shape -----
-        //
-        // Borrowed from `hyundai_kia_connect_api`'s `KiaUvoApiUSA`
-        // `_update_vehicle_properties`: when the vehicles-list parser
-        // can't authoritatively classify the powertrain (Kia USA only
-        // confirms `fuelType` 4 as EV and 7 as PHEV; everything else
-        // falls into `.gas` as a conservative default), the status
-        // response's structure is the source of truth.
-        //
-        //   - `evStatus` present                ⇒ has a high-voltage battery
-        //   - `evStatus` + `gasRange` present   ⇒ PHEV
-        //   - `evStatus` only                   ⇒ pure EV
-        //   - `gasRange` only                   ⇒ pure ICE
-        //
-        // We only ever UPGRADE specificity (gas → electric → phev) so
-        // a one-off missing field in a status response can't demote a
-        // vehicle we already know is a PHEV back to electric or gas.
-        let inferredType: FuelType?
-        switch (status.evStatus, status.gasRange) {
-        case (.some, .some): inferredType = .phev
-        case (.some, .none): inferredType = .electric
-        case (.none, .some): inferredType = .gas
-        case (.none, .none): inferredType = nil
-        }
-        if let inferredType, isFuelTypeUpgrade(from: fuelType, to: inferredType) {
-            BBLogger.info(
-                .api,
-                "BBVehicle: self-heal fuelType \(fuelType.rawValue) → \(inferredType.rawValue) for VIN \(vin) based on status payload shape"
-            )
-            fuelType = inferredType
-        }
-
-        // Update gas range and EV status, keeping existing values if new ones aren't provided.
-        // PHEVs can have both gasRange and evStatus simultaneously.
-        if [.gas, .phev].contains(fuelType), let gasRange = status.gasRange {
-            self.gasRange = gasRange
-        }
-        if [.electric, .phev].contains(fuelType), let evStatus = status.evStatus {
-            self.evStatus = evStatus
-        }
-        // Only clear gas range for pure EVs (PHEVs retain both gas and EV range)
-        if fuelType == .electric && status.evStatus != nil && status.gasRange == nil {
-            self.gasRange = nil
-        }
-        if fuelType == .gas && status.evStatus == nil && status.gasRange != nil {
-            self.evStatus = nil
-        }
-        
-        location = status.location
-        lockStatus = status.lockStatus
-        climateStatus = status.climateStatus
+        fuelTypeRaw = FuelType.gas.rawValue
+        fuelTypeOverrideRaw = nil
+        evStatus = nil
+        if let range = status.gasRange { gasRange = range }
+        if status.location.latitude != 0 || status.location.longitude != 0 { location = status.location }
+        if status.lockStatus != .unknown { lockStatus = status.lockStatus }
+        if let cabin = status.cabinStatus { cabinStatus = cabin }
+        if status.hasClimateReading != false { climateStatus = status.climateStatus }
         if let odometer = status.odometer {
             self.odometer = odometer
         }
 
         // Update additional status fields
-        battery12V = status.battery12V
-        doorOpen = status.doorOpen
-        trunkOpen = status.trunkOpen
-        hoodOpen = status.hoodOpen
-        accessoryOn = status.accessoryOn
-        tirePressureWarning = status.tirePressureWarning
+        if isChinaKia { battery12V = nil }
+        else if let value = status.battery12V { battery12V = value }
+        if let value = status.doorOpen { doorOpen = value }
+        if let value = status.windowOpen { windowOpen = value }
+        if let value = status.trunkOpen { trunkOpen = value }
+        if let value = status.hoodOpen { hoodOpen = value }
+        if let value = status.sunroofOpen { sunroofOpen = value }
+        if let value = status.accessoryOn { accessoryOn = value }
+        if let value = status.engineOn { engineOn = value }
+        if let value = status.tirePressureWarning { tirePressureWarning = value }
     }
 
     // MARK: - Status Change Waiting
@@ -436,6 +341,9 @@ extension BBVehicle {
         retryDelaySeconds: Int = 10,
         initialStatusMessage: String = "Command sent",
     ) async throws {
+        if isChinaKia {
+            throw APIError(message: "命令已发送，车辆暂未确认。可稍后手动刷新车况。", errorType: .statusVerificationTimeout)
+        }
         // Initial delay to allow command to process
         statusMessageUpdater?(initialStatusMessage)
         try await interruptibleSleep(seconds: initialDelaySeconds)
@@ -445,23 +353,10 @@ extension BBVehicle {
         while currentAttempt < maxAttempts {
             try Task.checkCancellation()
 
-            guard let account else {
-                throw APIError(message: "Account not found for vehicle")
-            }
-
-            // Post-command verification needs to reflect the vehicle's
-            // actual state, not the backend's cached snapshot.
             do {
-                let updatedStatus = try await account.fetchVehicleStatus(
-                    for: self,
-                    modelContext: modelContext,
-                    cached: false
-                )
-
-                // Update the vehicle's status
-                updateStatus(with: updatedStatus)
-
-                if condition(updatedStatus) {
+                if let updatedStatus = try await VehicleRefreshCoordinator.shared.refresh(
+                    self, context: modelContext, reason: .remoteCommandCompleted
+                ), condition(updatedStatus) {
                     print(
                         "✅ [BBVehicle] Status condition met for vehicle \(displayName)",
                     )
@@ -483,7 +378,7 @@ extension BBVehicle {
                 statusMessageUpdater?(
                     "Waiting for vehicle (\(currentAttempt)/\(maxAttempts))"
                 )
-                try await interruptibleSleep(seconds: retryDelaySeconds)
+                try await interruptibleSleep(seconds: retryDelaySeconds * (1 << min(currentAttempt - 1, 2)))
             }
         }
 
@@ -578,7 +473,7 @@ extension BBVehicle {
 extension BBVehicle {
     var displayName: String {
         customName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ?
-            customName! : model
+            customName! : (modelName ?? model)
     }
 
     // MARK: - Per-vehicle accent colors (resolved)
@@ -588,10 +483,23 @@ extension BBVehicle {
         CustomColor.color(forName: primaryColorName, default: "blue")
     }
 
-    /// Bolt icon when initiating charge / "Stop Charge" button.
-    /// Also used as the general EV indicator color on the sheet.
-    var chargingColor: Color {
-        CustomColor.color(forName: chargingColorName, default: "green")
+    /// 3D 车漆色：优先用户在「车辆信息」里设置的真实车色；
+    /// 未设置时用中性金属银灰（而不是品牌蓝）——
+    /// 蓝色作为默认车漆会压过玻璃深色，让材质分离看不出来。
+    var vehiclePaintColor: UIColor {
+        // 必须用 UIColor 直接构造（不经 SwiftUI Color 转换，
+        // 后者在 SceneKit 里拿不到正确 RGB，导致整屏黑）。
+        if let name = primaryColorName, !name.isEmpty {
+            switch name {
+            case "white":  return UIColor(white: 0.92, alpha: 1)
+            case "black":  return UIColor(white: 0.12, alpha: 1)
+            case "silver", "gray", "grey": return UIColor(red: 0.72, green: 0.74, blue: 0.78, alpha: 1)
+            case "red":    return UIColor(red: 0.78, green: 0.13, blue: 0.15, alpha: 1)
+            case "blue":   return UIColor(red: 0.16, green: 0.34, blue: 0.62, alpha: 1)
+            default:       return UIColor(red: 0.72, green: 0.74, blue: 0.78, alpha: 1)
+            }
+        }
+        return UIColor(red: 0.72, green: 0.74, blue: 0.78, alpha: 1)
     }
 
     /// Fuelpump icon + bar tint on the sheet's gas range row.
@@ -601,12 +509,12 @@ extension BBVehicle {
 
     /// Color shown when the vehicle is locked.
     var lockColor: Color {
-        CustomColor.color(forName: lockColorName, default: "red")
+        CustomColor.color(forName: lockColorName, default: "green")
     }
 
     /// Color shown when the vehicle is unlocked.
     var unlockColor: Color {
-        CustomColor.color(forName: unlockColorName, default: "green")
+        CustomColor.color(forName: unlockColorName, default: "orange")
     }
 
     /// Climate start action color.
@@ -617,24 +525,9 @@ extension BBVehicle {
     /// Color for "Stop" buttons in active states (stop charging,
     /// stop climate). Default: red.
     var stopColor: Color {
-        CustomColor.color(forName: stopColorName, default: "red")
+        CustomColor.color(forName: stopColorName, default: "gray")
     }
 
-    /// Returns the appropriate plug icon based on current charging state and user's port type preference
-    func plugIcon(for plugType: VehicleStatus.PlugType?) -> Image {
-        guard let plugType else {
-            return Image("custom.powerplug.portrait.slash")
-        }
-
-        switch plugType {
-        case .unplugged:
-            return Image("custom.powerplug.portrait.slash")
-        case .acCharger:
-            return Image(systemName: chargePortType.acPlugIcon)
-        case .dcCharger:
-            return Image(systemName: chargePortType.dcPlugIcon)
-        }
-    }
 }
 
 // MARK: - Codable Conformance for Export
@@ -643,7 +536,7 @@ extension BBVehicle: Encodable {
     enum CodingKeys: String, CodingKey {
         case id, vin, regId, model, accountId, fuelTypeRaw, generation, odometer, marketOptions
         case lastUpdated, syncDate, gasRange, evStatus, location, lockStatus, climateStatus
-        case battery12V, doorOpen, trunkOpen, hoodOpen, accessoryOn, tirePressureWarning
+        case battery12V, doorOpen, windowOpen, trunkOpen, hoodOpen, sunroofOpen, accessoryOn, engineOn, tirePressureWarning
         case customName, isHidden, sortOrder, backgroundColorName, watchBackgroundColorName
         case chargePortTypeRaw, debugConfiguration, debugLiveActivity, enableSeatHeatControls
         case primaryColorName, chargingColorName, gasColorName, lockColorName, unlockColorName, startClimateColorName
@@ -671,15 +564,17 @@ extension BBVehicle: Encodable {
         try container.encodeIfPresent(lastUpdated, forKey: .lastUpdated)
         try container.encodeIfPresent(syncDate, forKey: .syncDate)
         try container.encodeIfPresent(gasRange, forKey: .gasRange)
-        try container.encodeIfPresent(evStatus, forKey: .evStatus)
         try container.encodeIfPresent(location, forKey: .location)
         try container.encodeIfPresent(lockStatus, forKey: .lockStatus)
         try container.encodeIfPresent(climateStatus, forKey: .climateStatus)
         try container.encodeIfPresent(battery12V, forKey: .battery12V)
         try container.encodeIfPresent(doorOpen, forKey: .doorOpen)
+        try container.encodeIfPresent(windowOpen, forKey: .windowOpen)
         try container.encodeIfPresent(trunkOpen, forKey: .trunkOpen)
         try container.encodeIfPresent(hoodOpen, forKey: .hoodOpen)
+        try container.encodeIfPresent(sunroofOpen, forKey: .sunroofOpen)
         try container.encodeIfPresent(accessoryOn, forKey: .accessoryOn)
+        try container.encodeIfPresent(engineOn, forKey: .engineOn)
         try container.encodeIfPresent(tirePressureWarning, forKey: .tirePressureWarning)
 
         // UI/Settings fields
@@ -695,7 +590,6 @@ extension BBVehicle: Encodable {
 
         // Per-vehicle accent colors
         try container.encodeIfPresent(primaryColorName, forKey: .primaryColorName)
-        try container.encodeIfPresent(chargingColorName, forKey: .chargingColorName)
         try container.encodeIfPresent(gasColorName, forKey: .gasColorName)
         try container.encodeIfPresent(lockColorName, forKey: .lockColorName)
         try container.encodeIfPresent(unlockColorName, forKey: .unlockColorName)
@@ -710,5 +604,11 @@ extension BBVehicle: Encodable {
 
         // Climate presets (relationship)
         try container.encode(safeClimatePresets, forKey: .climatePresets)
+    }
+}
+
+extension BBVehicle {
+    @MainActor var offlinePages: KiaPageCache {
+        KiaPageCache(account: accountId, vehicle: vin + "|" + regId)
     }
 }

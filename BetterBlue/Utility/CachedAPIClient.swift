@@ -176,33 +176,25 @@ class CachedAPIClient: APIClientProtocol {
     }
 
     func sendCommand(for vehicle: Vehicle, command: VehicleCommand, authToken: AuthToken) async throws {
-        // Commands should not be cached or deduplicated as they perform actions
-        // However, we still want to prevent multiple identical commands from running simultaneously
-        let requestKey = RequestKey.sendCommand(vin: vehicle.vin, command: String(describing: command))
+        _ = try await sendCommandWithOutcome(for: vehicle, command: command, authToken: authToken)
+    }
 
-        // Check if there's already an ongoing command of this type for this vehicle
-        if let ongoingRequest = ongoingRequests[requestKey] {
-            BBLogger.debug(.api, "CachedAPIClient:Waiting for ongoing sendCommand request for VIN: \(vehicle.vin)")
-            _ = try await ongoingRequest.waitForCompletion()
-            return
-        }
-
-        // Invalidate cached status for this vehicle before sending command
-        // This ensures subsequent fetches get fresh data reflecting the command's effect
-        invalidateStatusCache(for: vehicle.vin)
-
-        // Create new request task
-        let task = Task<Void, any Error> {
-            defer {
-                ongoingRequests.removeValue(forKey: requestKey)
+    func sendCommandWithOutcome(for vehicle: Vehicle, command: VehicleCommand, authToken: AuthToken) async throws -> VehicleCommandOutcome {
+        let key = RequestKey.sendCommand(vin: vehicle.vin, command: String(describing: command))
+        if let ongoing = ongoingRequests[key] {
+            guard let outcome = try await ongoing.waitForCompletion() as? VehicleCommandOutcome else {
+                throw APIError(message: "车辆执行结果未知", errorType: .statusVerificationTimeout)
             }
-
-            BBLogger.debug(.api, "CachedAPIClient:Performing new sendCommand request for VIN: \(vehicle.vin)")
-            try await underlyingClient.sendCommand(for: vehicle, command: command, authToken: authToken)
+            return outcome
         }
 
-        ongoingRequests[requestKey] = TypedOngoingRequest(task: task)
-        try await task.value
+        invalidateStatusCache(for: vehicle.vin)
+        let task = Task<VehicleCommandOutcome, Error> {
+            defer { ongoingRequests.removeValue(forKey: key) }
+            return try await underlyingClient.sendCommandWithOutcome(for: vehicle, command: command, authToken: authToken)
+        }
+        ongoingRequests[key] = TypedOngoingRequest(task: task)
+        return try await task.value
     }
 
     func fetchEVTripSummary(for vehicle: Vehicle, authToken: AuthToken) async throws -> [EVTripSummary]? {

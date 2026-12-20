@@ -71,6 +71,8 @@ struct ColorSelectionView: View {
             }
             .padding(.vertical, 12)
         }
+        .dsSafeScrollEdges()
+        .background(DSPageBackdrop())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -25,3 +25,9 @@ BB_ENT_WIDGET = WidgetExtension.entitlements
 BB_ENT_WATCHWIDGET = WatchWidget/WatchWidgetExtension.entitlements
 
 #include? "Local.xcconfig"
+
+// The Unity export only contains arm64 iPhone code. A fresh checkout uses
+// the bundled 2D image until build-unity-ios.sh publishes the runtime.
+K5_EXCLUDED_SCENE = UnityFramework.framework
+#include? "../UnityVehicle/Runtime/Scene.xcconfig"
+EXCLUDED_SOURCE_FILE_NAMES = $(inherited) $(K5_EXCLUDED_SCENE)

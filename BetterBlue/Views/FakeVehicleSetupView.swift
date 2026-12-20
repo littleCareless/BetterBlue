@@ -9,29 +9,15 @@ import BetterBlueKit
 import SwiftData
 import SwiftUI
 
-enum VehicleType: String, CaseIterable {
-    case gas = "Gas Only"
-    case electric = "Electric Only"
-    case pluginHybrid = "Plug-in Hybrid"
-}
-
 struct FakeVehicleDetailView: View {
     @Bindable var vehicle: BBVehicle
     @Environment(\.modelContext) private var modelContext
     @State private var modelName: String = ""
-    @State private var vehicleType: VehicleType = .gas
-    @State private var batteryPercentage: Double = 80
     @State private var fuelPercentage: Double = 75
     @State private var odometer: Double = 25000
     @State private var isLocked: Bool = false
     @State private var climateOn: Bool = false
     @State private var temperature: Double = 70
-    @State private var isCharging: Bool = false
-    @State private var chargeSpeed: Double = 0
-    @State private var plugType: VehicleStatus.PlugType = .unplugged
-    @State private var chargeTimeMinutes: Double = 0
-    @State private var targetSocAC: Double = 80
-    @State private var targetSocDC: Double = 90
     @State private var latitude: Double = 37.7749
     @State private var longitude: Double = -122.4194
 
@@ -48,14 +34,6 @@ struct FakeVehicleDetailView: View {
     @State private var tirePressureWarningRL: Bool = false
     @State private var tirePressureWarningRR: Bool = false
 
-    private var hasElectric: Bool {
-        vehicleType == .electric || vehicleType == .pluginHybrid
-    }
-
-    private var hasGas: Bool {
-        vehicleType == .gas || vehicleType == .pluginHybrid
-    }
-
     var body: some View {
         Form {
             Section {
@@ -65,79 +43,11 @@ struct FakeVehicleDetailView: View {
                         saveChanges()
                     }
 
-                Picker("Vehicle Type", selection: $vehicleType) {
-                    ForEach(VehicleType.allCases, id: \.self) { type in
-                        Text(type.rawValue).tag(type)
-                    }
-                }
-                .onChange(of: vehicleType) { _, _ in
-                    updateVehicleType()
-                }
             } header: {
                 Text("Basic Information")
             }
 
             Section {
-                if hasElectric {
-                    HStack {
-                        Text("Battery Level")
-                        Spacer()
-                        Text("\(Int(batteryPercentage))%")
-                            .foregroundColor(.secondary)
-                    }
-                    Slider(value: $batteryPercentage, in: 0 ... 100, step: 1)
-                        .onChange(of: batteryPercentage) { _, _ in updateEVStatus() }
-
-                    Toggle("Charging", isOn: $isCharging)
-                        .onChange(of: isCharging) { _, _ in updateEVStatus() }
-
-                    Picker("Plug Type", selection: $plugType) {
-                        Text("Unplugged").tag(VehicleStatus.PlugType.unplugged)
-                        Text("AC Charger").tag(VehicleStatus.PlugType.acCharger)
-                        Text("DC Charger").tag(VehicleStatus.PlugType.dcCharger)
-                    }
-                    .onChange(of: plugType) { _, _ in updateEVStatus() }
-
-                    if isCharging {
-                        HStack {
-                            Text("Charge Speed")
-                            Spacer()
-                            Text("\(Int(chargeSpeed)) kW")
-                                .foregroundColor(.secondary)
-                        }
-                        Slider(value: $chargeSpeed, in: 0 ... 250, step: 1)
-                            .onChange(of: chargeSpeed) { _, _ in updateEVStatus() }
-
-                        HStack {
-                            Text("Charge Time Remaining")
-                            Spacer()
-                            Text("\(Int(chargeTimeMinutes)) min")
-                                .foregroundColor(.secondary)
-                        }
-                        Slider(value: $chargeTimeMinutes, in: 0 ... 480, step: 5)
-                            .onChange(of: chargeTimeMinutes) { _, _ in updateEVStatus() }
-                    }
-
-                    HStack {
-                        Text("Target SOC (AC)")
-                        Spacer()
-                        Text("\(Int(targetSocAC))%")
-                            .foregroundColor(.secondary)
-                    }
-                    Slider(value: $targetSocAC, in: 50 ... 100, step: 5)
-                        .onChange(of: targetSocAC) { _, _ in updateEVStatus() }
-
-                    HStack {
-                        Text("Target SOC (DC)")
-                        Spacer()
-                        Text("\(Int(targetSocDC))%")
-                            .foregroundColor(.secondary)
-                    }
-                    Slider(value: $targetSocDC, in: 50 ... 100, step: 5)
-                        .onChange(of: targetSocDC) { _, _ in updateEVStatus() }
-                }
-
-                if hasGas {
                     HStack {
                         Text("Fuel Level")
                         Spacer()
@@ -146,9 +56,8 @@ struct FakeVehicleDetailView: View {
                     }
                     Slider(value: $fuelPercentage, in: 0 ... 100, step: 1)
                         .onChange(of: fuelPercentage) { _, _ in updateGasRange() }
-                }
             } header: {
-                Text("Power/Fuel")
+                Text("燃油")
             }
 
             Section {
@@ -263,6 +172,7 @@ struct FakeVehicleDetailView: View {
 
             debugFailureSection
         }
+        .dsGroupedPage()
         .navigationTitle("Vehicle Details")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -301,8 +211,6 @@ struct FakeVehicleDetailView: View {
                 Toggle("Unlock Command", isOn: bindings.unlock)
                 Toggle("Start Climate", isOn: bindings.startClimate)
                 Toggle("Stop Climate", isOn: bindings.stopClimate)
-                Toggle("Start Charge", isOn: bindings.startCharge)
-                Toggle("Stop Charge", isOn: bindings.stopCharge)
             } header: {
                 Text("Command Failures")
             } footer: {
@@ -359,8 +267,6 @@ struct FakeVehicleDetailView: View {
             unlock: binding(for: \.shouldFailUnlock),
             startClimate: binding(for: \.shouldFailStartClimate),
             stopClimate: binding(for: \.shouldFailStopClimate),
-            startCharge: binding(for: \.shouldFailStartCharge),
-            stopCharge: binding(for: \.shouldFailStopCharge)
         )
     }
 
@@ -376,26 +282,12 @@ struct FakeVehicleDetailView: View {
         let unlock: Binding<Bool>
         let startClimate: Binding<Bool>
         let stopClimate: Binding<Bool>
-        let startCharge: Binding<Bool>
-        let stopCharge: Binding<Bool>
     }
 
     private func loadVehicleData() {
         modelName = vehicle.model
         odometer = vehicle.odometer.length
         isLocked = vehicle.lockStatus == .locked
-
-        // Determine vehicle type based on what systems are present
-        let hasEV = vehicle.evStatus != nil
-        let hasGas = vehicle.gasRange != nil
-
-        if hasEV, hasGas {
-            vehicleType = .pluginHybrid
-        } else if hasEV {
-            vehicleType = .electric
-        } else {
-            vehicleType = .gas
-        }
 
         if let location = vehicle.location {
             latitude = location.latitude
@@ -405,16 +297,6 @@ struct FakeVehicleDetailView: View {
         if let climateStatus = vehicle.climateStatus {
             climateOn = climateStatus.airControlOn
             temperature = climateStatus.temperature.value
-        }
-
-        if let evStatus = vehicle.evStatus {
-            batteryPercentage = evStatus.evRange.percentage
-            isCharging = evStatus.charging
-            chargeSpeed = evStatus.chargeSpeed
-            plugType = evStatus.plugType
-            chargeTimeMinutes = Double(evStatus.chargeTime.components.seconds / 60)
-            targetSocAC = evStatus.targetSocAC ?? 80
-            targetSocDC = evStatus.targetSocDC ?? 90
         }
 
         if let gasRange = vehicle.gasRange {
@@ -442,78 +324,7 @@ struct FakeVehicleDetailView: View {
         }
     }
 
-    private func updateVehicleType() {
-        // Update fuelType based on vehicle type
-        vehicle.fuelType = switch vehicleType {
-        case .gas: .gas
-        case .electric: .electric
-        case .pluginHybrid: .phev
-        }
-
-        switch vehicleType {
-        case .gas:
-            // Gas only - set up gas range, remove EV status
-            let gasRangeDistance = Distance(length: fuelPercentage * 4.0, units: .miles)
-            vehicle.gasRange = VehicleStatus.FuelRange(
-                range: gasRangeDistance,
-                percentage: fuelPercentage
-            )
-            vehicle.evStatus = nil
-
-        case .electric:
-            // Electric only - set up EV status, remove gas range
-            let evRange = Distance(length: batteryPercentage * 3.0, units: .miles)
-            vehicle.evStatus = VehicleStatus.EVStatus(
-                charging: isCharging,
-                chargeSpeed: chargeSpeed,
-                evRange: VehicleStatus.FuelRange(range: evRange, percentage: batteryPercentage),
-                plugType: plugType,
-                chargeTime: .seconds(Int64(chargeTimeMinutes * 60)),
-                targetSocAC: targetSocAC,
-                targetSocDC: targetSocDC
-            )
-            vehicle.gasRange = nil
-
-        case .pluginHybrid:
-            // Plug-in hybrid - set up both gas and EV status
-            let gasRangeDistance = Distance(length: fuelPercentage * 4.0, units: .miles)
-            vehicle.gasRange = VehicleStatus.FuelRange(
-                range: gasRangeDistance,
-                percentage: fuelPercentage
-            )
-
-            let evRange = Distance(length: batteryPercentage * 3.0, units: .miles)
-            vehicle.evStatus = VehicleStatus.EVStatus(
-                charging: isCharging,
-                chargeSpeed: chargeSpeed,
-                evRange: VehicleStatus.FuelRange(range: evRange, percentage: batteryPercentage),
-                plugType: plugType,
-                chargeTime: .seconds(Int64(chargeTimeMinutes * 60)),
-                targetSocAC: targetSocAC,
-                targetSocDC: targetSocDC
-            )
-        }
-
-        saveChanges()
-    }
-
-    private func updateEVStatus() {
-        guard hasElectric else { return }
-        let evRange = Distance(length: batteryPercentage * 3.0, units: .miles)
-        vehicle.evStatus = VehicleStatus.EVStatus(
-            charging: isCharging,
-            chargeSpeed: isCharging ? chargeSpeed : 0.0,
-            evRange: VehicleStatus.FuelRange(range: evRange, percentage: batteryPercentage),
-            plugType: plugType,
-            chargeTime: .seconds(Int64(chargeTimeMinutes * 60)),
-            targetSocAC: targetSocAC,
-            targetSocDC: targetSocDC
-        )
-        saveChanges()
-    }
-
     private func updateGasRange() {
-        guard hasGas else { return }
         let gasRangeDistance = Distance(length: fuelPercentage * 4.0, units: .miles)
         vehicle.gasRange = VehicleStatus.FuelRange(
             range: gasRangeDistance,
@@ -590,7 +401,7 @@ struct FakeVehicleDetailView: View {
                 regId: "FAKE123",
                 model: "Test Vehicle",
                 accountId: testAccount.id,
-                fuelType: .electric,
+                fuelType: .gas,
                 generation: 3,
                 odometer: Distance(length: 15000, units: .miles)
             ))

@@ -36,6 +36,7 @@ extension Color {
 }
 
 struct WatchMainView: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.modelContext) private var modelContext
     @Query(
         filter: #Predicate<BBVehicle> { vehicle in !vehicle.isHidden },
@@ -52,6 +53,7 @@ struct WatchMainView: View {
                     WatchVehicleCarouselView(vehicles: vehicles)
                 }
             }
+            .containerBackground(scheme == .light ? Color.white : Color.black, for: .navigation)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fakeAccountConfigurationChanged)) { notification in
             guard let username = notification.object as? String else { return }
@@ -152,6 +154,7 @@ struct WatchEmptyStateView: View {
 
 struct WatchVehicleCarouselView: View {
     let vehicles: [BBVehicle]
+    @Environment(\.colorScheme) private var scheme
     @State private var scrollOffset: Double = 0
 
     private var interpolatedGradient: [Color] {
@@ -221,7 +224,9 @@ struct WatchVehicleCarouselView: View {
         }
         .background(
             LinearGradient(
-                gradient: Gradient(colors: interpolatedGradient),
+                gradient: Gradient(colors: interpolatedGradient.map {
+                    $0.mix(with: scheme == .light ? .white : .black, by: 0.68)
+                }),
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing,
             ),

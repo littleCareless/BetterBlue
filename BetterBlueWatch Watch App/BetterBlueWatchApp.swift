@@ -45,6 +45,7 @@ extension BetterBlueWatchApp {
         WindowGroup {
             WatchMainView()
                 .modifier(ComplicationReloadOnBackground())
+                .modifier(WatchAppearanceSync())
         }
         .modelContainer(sharedModelContainer)
     }

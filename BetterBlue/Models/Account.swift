@@ -8,9 +8,121 @@
 import BetterBlueKit
 import Foundation
 import SwiftData
+import UserNotifications
+#if os(iOS)
+import LocalAuthentication
+#endif
+
+/// The phone owns this preference. A background extension cannot present
+/// the phone's authentication UI, so it needs an explicit opt-out to send.
+@MainActor
+enum RemoteControlAuth {
+    #if os(iOS)
+    static let key = "kiaBiometricEnabled"
+    private static var evaluating = false
+
+    private static var sharedDefaults: UserDefaults? {
+        let group = AppIdentifiers.appGroup
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil else { return nil }
+        return UserDefaults(suiteName: group)
+    }
+
+    static func publishPreference(_ enabled: Bool) {
+        sharedDefaults?.set(enabled, forKey: key)
+    }
+
+    static func authenticate(reason: String) async throws {
+        try Task.checkCancellation()
+        guard !evaluating else { throw Failure("已有身份验证正在进行，请稍后再试。") }
+        evaluating = true
+        let context = LAContext()
+        defer {
+            context.invalidate()
+            evaluating = false
+        }
+        context.localizedFallbackTitle = ""
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            throw Failure(error?.localizedDescription ?? "请在系统设置中启用面容 ID 或触控 ID。")
+        }
+        do {
+            let verified = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                            localizedReason: reason)
+            try Task.checkCancellation()
+            guard verified else { throw Failure("身份验证未通过。") }
+        } catch let error as LAError {
+            switch error.code {
+            case .userCancel, .systemCancel, .appCancel: throw CancellationError()
+            case .notInteractive: throw Failure("请打开应用完成身份验证。")
+            case .biometryLockout: throw Failure("生物识别已锁定，请先使用密码解锁手机。")
+            default: throw Failure("身份验证未通过，请重试。")
+            }
+        }
+    }
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+    #endif
+
+    static func authorize(_ action: String) async throws {
+        try Task.checkCancellation()
+        #if os(iOS)
+        if Bundle.main.bundleURL.pathExtension == "appex" {
+            guard sharedDefaults?.object(forKey: key) as? Bool == false else {
+                throw Failure("请在手机应用中完成身份验证后操作，指令未发送。")
+            }
+            return
+        }
+        guard UserDefaults.standard.bool(forKey: key) else { return }
+        try await authenticate(reason: "确认身份以" + action)
+        #endif
+    }
+}
+
+private extension VehicleCommand {
+    var verificationAction: String {
+        switch self {
+        case .lock: "锁车"
+        case .unlock: "解锁车门"
+        case .startClimate(let options): options.climate ? "远程启动并开启空调" : "远程启动发动机"
+        case .stopClimate: "停止远程启动"
+        case .hornAndLights: "鸣笛闪灯"
+        case .flashLights: "闪灯"
+        case .openWindows: "打开车窗"
+        case .closeWindows: "关闭车窗"
+        case .unlockTrunk: "解锁后备箱"
+        default: "发送远程控车指令"
+        }
+    }
+}
+
+extension Notification.Name {
+    static let kiaCommandSent = Notification.Name("KiaCommandSent")
+}
+
+// The app provides the UIKit execution window. Extensions retain foreground-only behavior.
+@MainActor
+enum ReceiptExecution {
+    typealias Operation = @MainActor () async -> Void
+    static var run: (String, @escaping Operation) -> Task<Void, Never> = { _, operation in
+        Task { await operation() }
+    }
+    static var notify: (String, String) async -> Void = { _, _ in }
+}
 
 @Model
 class BBAccount {
+    @MainActor private static var commandChecks: [String: Task<Void, Never>] = [:]
+    @MainActor private static var pendingClimate = Set<String>()
+    @Transient private var chinaPushRegistered = false
+
+    var chinaTransmissionMessage: String {
+        KiaRemoteFeedback.sent(pushRegistered: chinaPushRegistered)
+    }
+
     var id: UUID = UUID()
     var username: String = ""
     var password: String = ""
@@ -51,6 +163,8 @@ class BBAccount {
     /// Canada's generic 7406) rather than "Tap to verify".
     @Transient
     private var pendingMFAError: APIError?
+    @Transient
+    private var statusSessionRecovery: Task<Void, Error>?
 
     /// Auth token with automatic persistence. Reads from cache first, then deserializes from storage.
     /// When set, automatically serializes to storage.
@@ -122,6 +236,12 @@ class BBAccount {
         Region(rawValue: region) ?? .usa
     }
 
+    private var hasChinaWebLoginIdentity: Bool {
+        let suffix = username.dropFirst("china-".count)
+        return username.hasPrefix("china-") && suffix.count == 8
+            && suffix.allSatisfy(\.isHexDigit) && password.isEmpty && pin.isEmpty
+    }
+
     /// The login behind this account. Two accounts with the same key sign
     /// in as the same user and see the same cars, so a second one is a
     /// duplicate (see `cleanupDuplicateAccounts`).
@@ -158,7 +278,7 @@ class BBAccount {
             region: .china, brand: .kia, username: username, password: password,
             refreshToken: nil, pin: pin, accountId: id,
             logSink: nil, rememberMeToken: nil, redactPII: true,
-            deviceId: deviceId, onRememberMeTokenRotated: nil)
+            deviceId: nil, onRememberMeTokenRotated: nil)
         return try? createBetterBlueKitAPIClient(configuration: cfg) as? KiaChinaAPIClient
     }
 
@@ -170,6 +290,13 @@ class BBAccount {
         let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
             accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
         return (try? await api.fetchChinaDriveHistory(for: v, authToken: token, periodTarget: periodTarget)) ?? [:]
+    }
+
+    /// 中国区：Gen2 能力开关（只读）GET /g2/tmu/feature
+    @MainActor
+    func fetchChinaTmuFeature(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = self.authToken else { return [:] }
+        return (try? await api.fetchTmuFeature(authToken: token)) ?? [:]
     }
 
     /// 中国区：车辆唤醒（最佳努力，不抛错）
@@ -192,7 +319,7 @@ class BBAccount {
         return await api.fetchMonthlyReport(for: v, authToken: token, month: month)
     }
 
-    /// 中国区：行程汇总
+    /// 中国区：行程汇总（兼容旧字典接口）
     @MainActor
     func fetchChinaTripsRawFor(vin: String, periodType: Int, month: String, day: String) async -> [String: Any] {
         guard let api = chinaAPI, let token = self.authToken,
@@ -201,6 +328,77 @@ class BBAccount {
             accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
         return (try? await api.fetchChinaTripsRaw(for: v, authToken: token,
             periodType: periodType, month: month, day: day)) ?? [:]
+    }
+
+    /// 中国区：月度行程汇总（POST /api/v1/spa/vehicles/{id}/tripinfo，periodType=0）
+    @MainActor
+    func fetchChinaTripSummary(vin: String, month: String, modelContext: ModelContext) async throws -> ChinaTripSummary? {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        return try await api.fetchChinaTripSummary(
+            for: vehicle, authToken: token, periodType: 0, month: month
+        )
+    }
+
+    /// 中国区：日度行程汇总（POST /api/v1/spa/vehicles/{id}/tripinfo，periodType=1）
+    @MainActor
+    func fetchChinaTripSummary(vin: String, day: String, modelContext: ModelContext) async throws -> ChinaTripSummary? {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        return try await api.fetchChinaTripSummary(
+            for: vehicle, authToken: token, periodType: 1, day: day
+        )
+    }
+
+    /// 中国区：逐日行程明细（POST /api/v1/spa/vehicles/{id}/tripinfo/detail，四字段必填）
+    @MainActor
+    func fetchChinaTripDetail(
+        vin: String,
+        day: String,
+        serviceTID: String = "1",
+        startTime: String = "000000",
+        endTime: String = "235959",
+        modelContext: ModelContext
+    ) async throws -> [ChinaTripDetail] {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        return try await api.fetchChinaTripDetail(
+            for: vehicle,
+            authToken: token,
+            day: day,
+            serviceTID: serviceTID,
+            startTime: startTime,
+            endTime: endTime
+        )
+    }
+
+    @MainActor
+    func profileSession(vin: String, modelContext: ModelContext) async throws -> (KiaChinaAPIClient, String) {
+        let (api, _, _) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        guard let token = await currentAccessTokenForWeb(), !token.isEmpty else {
+            throw KiaNccwService.Failure.missingSession
+        }
+        return (api, token)
+    }
+
+    @MainActor
+    func readCPWSettings(vehicleId: String) async throws -> KiaCPWSettings {
+        guard let api = chinaAPI ?? modelContext.flatMap({ makeChinaClient(modelContext: $0) }),
+              let token = await currentAccessTokenForWeb(), !token.isEmpty else {
+            throw KiaNccwService.Failure.missingSession
+        }
+        return try await api.fetchCPWSettings(vehicleId: vehicleId, accessToken: token)
+    }
+
+    @MainActor
+    func updateCPWSettings(vehicleId: String, baseline: KiaCPWSettings,
+                           changes: [String: String]) async throws -> KiaCPWSettings {
+        try await RemoteControlAuth.authorize("向车辆发送用户设定")
+        guard regionEnum == .china, brandEnum == .kia,
+              let api = chinaAPI ?? modelContext.flatMap({ makeChinaClient(modelContext: $0) }),
+              let token = await currentAccessTokenForWeb(), !token.isEmpty else {
+            throw KiaNccwService.Failure.missingSession
+        }
+        try Task.checkCancellation()
+        return try await api.updateCPWSettings(vehicleId: vehicleId, accessToken: token,
+                                               baseline: baseline, changes: changes)
     }
 
     /// 读取用户设定（含版本与文件名，供写回使用）
@@ -221,6 +419,8 @@ class BBAccount {
     @MainActor
     func saveChinaUserSetup(vehicleId: String, values: [String: Any],
                             metaDataVersion: String, fileName: String) async -> (Bool, String) {
+        do { try await RemoteControlAuth.authorize("向车辆发送用户设定") }
+        catch { return (false, "身份验证未完成，设定未发送。") }
         guard let api = chinaAPI, let t = authToken else { return (false, "账号未就绪") }
         var token = t
         if !(await api.cpwPreflight(vehicleId: vehicleId, authToken: token)),
@@ -228,6 +428,7 @@ class BBAccount {
             self.authToken = fresh
             token = fresh
         }
+        guard !Task.isCancelled else { return (false, "已取消") }
         let r = await api.saveCPWSetup(vehicleId: vehicleId, authToken: token,
                                        values: values, metaDataVersion: metaDataVersion,
                                        fileName: fileName)
@@ -272,28 +473,57 @@ class BBAccount {
         return nil
     }
 
+    /// Reuse the signed-in Kia China session for NCCW without exposing it to a view or report.
+    @MainActor
+    func nccwScore(vin: String) async throws -> KiaNccwService.DrivingScore? {
+        try await KiaNccwService(accountId: id).score(vin: vin, accessToken: nccwAccessToken())
+    }
+
+    @MainActor
+    func nccwHistory(vin: String) async throws -> [KiaNccwService.Month] {
+        try await KiaNccwService(accountId: id).history(vin: vin, accessToken: nccwAccessToken())
+    }
+
+    @MainActor
+    func nccwDiagnosis(vin: String) async throws -> [KiaNccwService.SystemStatus] {
+        try await KiaNccwService(accountId: id).diagnosis(vin: vin, accessToken: nccwAccessToken())
+    }
+
+    @MainActor
+    private func nccwAccessToken() async throws -> String {
+        guard brandEnum == .kia, regionEnum == .china,
+              let token = await currentAccessTokenForWeb(), !token.isEmpty else {
+            throw KiaNccwService.Failure.missingSession
+        }
+        return token
+    }
+
     /// 供内嵌官方 H5 页使用的裸 accessToken（会先确保 token 有效）
     @MainActor
     func currentAccessTokenForWeb() async -> String? {
         if let t = authToken, t.isValid {
             return t.accessToken.replacingOccurrences(of: "Bearer ", with: "")
         }
-        // token 过期：先刷新，否则 H5 内嵌的旧 token 会被网关判为 expired
-        if let rt = authToken?.refreshToken, !rt.isEmpty,
-           let chinaAPI,
-           let fresh = try? await chinaAPI.refresh(authToken: AuthToken(
-               accessToken: "", refreshToken: rt, expiresAt: .distantPast)) {
-            self.authToken = fresh
-            self.refreshToken = fresh.refreshToken
-            try? await MainActor.run { try self.modelContextForMFA?.save() }
+        guard let context = modelContextForMFA ?? modelContext else { return nil }
+        do {
+            try await initialize(modelContext: context)
+            guard let fresh = authToken, fresh.isValid else { return nil }
             return fresh.accessToken.replacingOccurrences(of: "Bearer ", with: "")
+        } catch {
+            return nil
         }
-        return authToken?.accessToken.replacingOccurrences(of: "Bearer ", with: "")
+    }
+
+    @MainActor
+    var vehicleBindingURL: URL? {
+        guard brandEnum == .kia, regionEnum == .china, let token = authToken else { return nil }
+        return KiaChinaAPIClient.vehicleBindingURL(accessToken: token.accessToken)
     }
 
     /// 中国区：读取提醒设置
     @MainActor
     func fetchChinaPushSettings() async -> [String: Any]? {
+        guard let modelContext, (try? await initialize(modelContext: modelContext)) != nil else { return nil }
         guard let api = chinaAPI, let token = self.authToken else { return nil }
         return try? await api.fetchPushNotificationSettings(authToken: token)
     }
@@ -309,50 +539,205 @@ class BBAccount {
 
     /// 中国区：把本机 APNs token 注册到推送通道（iOS 专用 appId + pushType=APNS）
     @MainActor
-    func registerChinaAPNs(token: String) async {
-        guard let api = chinaAPI, let auth = self.authToken else { return }
+    func registerChinaAPNs(token: String) async throws {
+        guard let modelContext else { throw CancellationError() }
+        try await initialize(modelContext: modelContext)
+        guard let api = chinaAPI, let auth = authToken else { throw APIError(message: "账号未就绪") }
+        chinaPushRegistered = false
+        let did = try await api.registerAPNs(apnsToken: token, authToken: auth)
+        guard !did.isEmpty else { throw APIError(message: "未确认推送登记结果") }
+        chinaPushRegistered = true
+    }
+
+    @MainActor
+    func fetchChinaEngineReservation(vin: String, modelContext: ModelContext) async throws -> KiaEngineReservation? {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        return try await api.fetchEngineReservation(for: vehicle, authToken: token)
+    }
+
+    @MainActor
+    func cachedChinaProfile(for car: BBVehicle) -> VehicleProfile? {
+        guard car.isLive, car.account === self else { return nil }
+        let key = KiaVehicleProfileCache.Scope(account: id, vin: car.vin, registration: car.regId)
+        let cache = KiaVehicleProfileCache.shared
+        if let current = cache.lastKnown(for: key, stored: car.chinaProfileSnapshot) { return current }
+        guard let context = car.modelContext, car.isChinaKia, !car.regId.isEmpty,
+              car.checkedLegacyProfile != car.regId else { return nil }
+        car.checkedLegacyProfile = car.regId
+        var request = FetchDescriptor<BBHTTPLog>(sortBy: [SortDescriptor(\BBHTTPLog.log.timestamp, order: .reverse)])
+        request.fetchLimit = 100
+        for entry in (try? context.fetch(request)) ?? [] {
+            guard let snapshot = cache.historicalSnapshot(for: key, log: entry.log) else { continue }
+            car.chinaProfileSnapshot = snapshot
+            car.profileFetchedAt = entry.log.timestamp
+            try? context.save()
+            return cache.lastKnown(for: key, stored: snapshot)
+        }
+        return nil
+    }
+
+    @MainActor
+    func fetchChinaVehicleProfile(vin: String, modelContext: ModelContext, force: Bool = false) async throws -> VehicleProfile {
+        guard brandEnum == .kia, regionEnum == .china,
+              let bb = safeVehicles.first(where: { $0.vin == vin }), bb.isLive, !bb.regId.isEmpty else {
+            throw APIError(message: "账号或车辆未就绪")
+        }
+        let registration = bb.regId
+        let scope = KiaVehicleProfileCache.Scope(account: id, vin: vin, registration: registration)
+        let profile = try await KiaVehicleProfileCache.shared.profile(
+            for: scope, stored: bb.chinaProfileSnapshot, force: force
+        ) { [self] in
+            let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+            guard vehicle.regId == registration else { throw CancellationError() }
+            return try await api.fetchVehicleProfile(vehicle: vehicle, authToken: token)
+        } save: { [self] profile, snapshot in
+            guard bb.isLive, bb.account === self, bb.vin == vin, bb.regId == registration else {
+                throw CancellationError()
+            }
+            bb.chinaProfileSnapshot = snapshot
+            func text(_ key: String) -> String? {
+                guard let value = profile.basic.string(key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty else { return nil }
+                return value
+            }
+            bb.plateNo = text("plateNo")
+            bb.projectNm = text("projectNm")?.uppercased()
+            bb.bodyType = text("bodyType")?.lowercased()
+            bb.modelName = text("modelName")
+            bb.modelYear = profile.basic.int("modelYear") ?? bb.modelYear
+            bb.carImageURL = text("carImageUrl")
+            bb.cabinFeatureNames = profile.cabinFeatures.map(\.rawValue)
+            bb.profileFetchedAt = Date()
+            try modelContext.save()
+        }
+        try Task.checkCancellation()
+        return profile
+    }
+
+    @MainActor
+    func checkReservationReceipt(_ receipt: KiaReservationReceipt?, car: BBVehicle,
+                                 context: ModelContext) async throws -> KiaReservationReceipt.Evidence {
+        let registration = car.regId
+        let (client, token, target) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        guard car.isLive, car.account === self, target.regId == registration else { throw CancellationError() }
+        let result = try await client.checkReservationReceipt(receipt, vehicle: target, authToken: token)
+        guard car.isLive, car.account === self, car.regId == registration else { throw CancellationError() }
+        return result
+    }
+
+    @MainActor
+    func setChinaEngineReservation(vin: String, draft: KiaEngineReservation.Draft, profile: VehicleProfile?,
+                                   modelContext: ModelContext, onSubmission: (String?) -> Void = { _ in }) async throws -> KiaEngineReservation {
+        try await RemoteControlAuth.authorize("设置发动机预约")
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        try Task.checkCancellation()
+        return try await api.setEngineReservation(for: vehicle, authToken: token, draft: draft, profile: profile, onSubmission: onSubmission)
+    }
+
+    @MainActor
+    func cancelChinaEngineReservation(vin: String, modelContext: ModelContext) async throws {
+        try await RemoteControlAuth.authorize("取消发动机预约")
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: vin, modelContext: modelContext)
+        try Task.checkCancellation()
+        try await api.cancelEngineReservation(for: vehicle, authToken: token)
+    }
+
+    @MainActor
+    func refreshBLECapability(_ car: BBVehicle, context: ModelContext) async {
+        guard car.bleFunc == nil else { return }
+        try? await checkBLECapability(car, context: context)
+    }
+
+    @MainActor
+    func checkBLECapability(_ car: BBVehicle, context: ModelContext) async throws {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        let cars = try await api.fetchVehicles(authToken: token)
+        try Task.checkCancellation()
+        guard car.isLive, car.account === self, car.regId == vehicle.regId,
+              let match = cars.first(where: { $0.vin == car.vin && $0.regId == car.regId }) else {
+            throw APIError(message: "车辆信息不匹配")
+        }
+        car.bleFunc = match.bleFunc
+    }
+
+    @MainActor
+    func bleKeys(_ car: BBVehicle, context: ModelContext) async throws -> KiaBLEKeys {
+        let (api, token, vehicle) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        guard car.isLive, car.account === self, car.bleFunc == "1", vehicle.regId == car.regId else {
+            throw APIError(message: "当前车辆不支持蓝牙钥匙")
+        }
+        return try api.bleKeys(for: vehicle, authToken: token)
+    }
+
+    @MainActor
+    private func chinaVehicleSession(vin: String, modelContext: ModelContext)
+        async throws -> (KiaChinaAPIClient, AuthToken, Vehicle) {
+        guard brandEnum == .kia, regionEnum == .china else {
+            throw APIError(message: "该功能适用于中国区起亚车辆")
+        }
+        try await initialize(modelContext: modelContext)
+        guard let api = chinaAPI, let token = authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }), !bb.regId.isEmpty else {
+            throw APIError(message: "账号或车辆未就绪")
+        }
+        return (api, token, try bb.liveVehicle())
+    }
+
+    #if DEBUG
+    @MainActor
+    func checkReceiptAccess(vin: String, context: ModelContext) async -> String {
         do {
-            let did = try await api.registerAPNs(apnsToken: token, authToken: auth)
-            BBLogger.info(.push, "China APNs registered deviceId=\(did.prefix(8))")
-        } catch {
-            BBLogger.error(.push, "China APNs register failed: \(error)")
+            let (client, token, target) = try await chinaVehicleSession(vin: vin, modelContext: context)
+            // This selector is used locally, never sent to the server. No record content leaves the device.
+            _ = try await client.pollActionStatus(msgId: UUID().uuidString, vehicle: target, authToken: token)
+            return "VALID_LIST"
+        } catch let error as APIError {
+            return "REJECTED_" + String(describing: error.code)
+        } catch { return "UNAVAILABLE" }
+    }
+    #endif
+
+    @MainActor
+    func applyChinaAction(_ action: KiaExtraAction, car: BBVehicle, context: ModelContext) async throws -> String {
+        let registration = car.regId
+        try await RemoteControlAuth.authorize(action.title)
+        let (api, token, target) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        var profile: VehicleProfile?
+        if case .windows = action {
+            profile = try await fetchChinaVehicleProfile(vin: car.vin, modelContext: context, force: true)
         }
+        guard car.isLive, car.account === self, registration == target.regId, car.regId == registration else {
+            throw CancellationError()
+        }
+        let submission = KiaChinaAPIClient.Submission()
+        let message = try await KiaChinaAPIClient.$submission.withValue(submission) {
+            try await api.submitExtra(action, vehicle: target, token: token, profile: profile)
+        }
+        if !submission.id.isEmpty {
+            trackCommand(submission.id, title: action.title, car: car, target: target, client: api, token: token)
+        }
+        return message
     }
 
-    /// 中国区：读取预约启动
     @MainActor
-    func fetchChinaEngineReservation(vin: String) async -> [String: Any]? {
-        guard let api = chinaAPI, let token = self.authToken,
-              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return nil }
-        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
-            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
-        return try? await api.fetchEngineReservation(for: v, authToken: token)
+    func queryChinaService(_ service: KiaServiceQuery, car: BBVehicle, month: String, page: Int, alternateMonth: Bool = false,
+                           context: ModelContext) async throws -> [KiaServiceQuery.Section] {
+        let (api, token, target) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        guard car.isLive, car.regId == target.regId else { throw CancellationError() }
+        if service == .valet {
+            let profile = try await fetchChinaVehicleProfile(vin: car.vin, modelContext: context)
+            guard profile.valetModeOption == 1 else {
+                throw APIError(message: profile.valetModeOption == 0 ? "本车不支持代客泊车模式" : "未确认本车的代客泊车能力")
+            }
+        }
+        return try await api.query(service, vehicle: target, token: token, month: month, page: page, alternateMonth: alternateMonth)
     }
 
-    /// 中国区：设置预约启动
     @MainActor
-    func setChinaEngineReservation(vin: String, date: Date, temperature: Double,
-                                   durationMinutes: Int, defrost: Bool) async throws {
-        guard let api = chinaAPI, let token = self.authToken,
-              let bb = safeVehicles.first(where: { $0.vin == vin }) else {
-            throw APIError(message: "账号未就绪")
-        }
-        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
-            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
-        try await api.setEngineReservation(for: v, authToken: token, date: date,
-            temperatureCelsius: temperature, durationMinutes: durationMinutes, defrost: defrost)
-    }
-
-    /// 中国区：取消预约启动
-    @MainActor
-    func cancelChinaEngineReservation(vin: String) async throws {
-        guard let api = chinaAPI, let token = self.authToken,
-              let bb = safeVehicles.first(where: { $0.vin == vin }) else {
-            throw APIError(message: "账号未就绪")
-        }
-        let v = (try? bb.liveVehicle()) ?? Vehicle(vin: bb.vin, regId: bb.regId, model: bb.model,
-            accountId: id, fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
-        try await api.cancelEngineReservation(for: v, authToken: token)
+    func fetchChinaMapLocation(for car: BBVehicle, context: ModelContext) async throws -> VehicleStatus.Location {
+        let (api, token, target) = try await chinaVehicleSession(vin: car.vin, modelContext: context)
+        guard car.isLive, car.regId == target.regId else { throw CancellationError() }
+        return try await api.fetchLocation(for: target, authToken: token)
     }
 
     /// 中国区：取原始车辆状态（Auto Care 等页面用）
@@ -395,6 +780,7 @@ extension BBAccount {
     @MainActor
     func initialize(modelContext: ModelContext, deviceType: DeviceType?) async throws {
         self.modelContextForMFA = modelContext
+        try repairChinaWebLoginIdentity(modelContext: modelContext)
 
         // If MFA is pending, throw that error instead of trying to use a stale token
         if let mfaError = pendingMFAError {
@@ -449,7 +835,7 @@ extension BBAccount {
                 modelContext: modelContext,
                 logSink: logSink,
                 rememberMeToken: rememberMeToken,
-                deviceId: deviceId,
+                deviceId: regionEnum == .china && brandEnum == .kia ? nil : deviceId,
                 onRememberMeTokenRotated: onRotate
             )
             api = createAPIClient(configuration: configuration)
@@ -470,7 +856,7 @@ extension BBAccount {
             // Generate a stable device ID (UUID) or do region/brand specific implementation
             // default UUID
             // -> api.configuration is updated with new id
-            if deviceId == nil {
+            if deviceId == nil && !(regionEnum == .china && brandEnum == .kia) {
                 deviceId = try await api.registerDevice()
                 // Flush immediately rather than waiting on SwiftData's
                 // autosave. The device id is what an MFA-gated backend
@@ -480,7 +866,12 @@ extension BBAccount {
                 try? modelContext.save()
             }
 
-            authToken = try await api.login()
+            if let existing = authToken, chinaAPI != nil {
+                try await recoverStatusSession(after: APIError(message: "Session expired", errorType: .invalidCredentials),
+                                               rejectedToken: existing, modelContext: modelContext)
+            } else {
+                authToken = try await api.login()
+            }
 
             // persist refresh token in Account (can be used for login when token expired)
             if let token = authToken {
@@ -497,6 +888,30 @@ extension BBAccount {
         }
     }
 
+    /// The old Web login exchanged a real Kia token but persisted the form's
+    /// selected brand. Recover only identities created by that Web login.
+    @MainActor
+    private func repairChinaWebLoginIdentity(modelContext: ModelContext) throws {
+        guard hasChinaWebLoginIdentity, brand != Brand.kia.rawValue || region != Region.china.rawValue else { return }
+
+        brand = Brand.kia.rawValue
+        region = Region.china.rawValue
+        api = nil
+        pendingMFAError = nil
+        lastVehiclesFetch = nil
+
+        // Keep the official session if it survived. An expired mock session
+        // cannot be used to refresh credentials with Kia.
+        if authToken?.accessToken.hasPrefix("fake_access_token_") == true {
+            authToken = nil
+            deviceId = nil
+        }
+        if refreshToken.hasPrefix("fake_refresh_token_") {
+            refreshToken = ""
+        }
+        try modelContext.save()
+    }
+
     /// Clears the cached session and forces a fresh login. Use when the
     /// server-side session has gone stale but the locally-stored token
     /// hasn't expired yet, so the app keeps failing with no way to recover
@@ -511,6 +926,7 @@ extension BBAccount {
     @MainActor
     func resetSession(modelContext: ModelContext) async throws {
         BBLogger.info(.auth, "BBAccount: resetting session for \(username)")
+        statusSessionRecovery?.cancel()
         authToken = nil
         api = nil
         pendingMFAError = nil
@@ -668,6 +1084,26 @@ extension BBAccount {
         BBLogger.info(.api, "BBAccount: Re-initialization complete")
     }
 
+    var usesChinaControlPIN: Bool { regionEnum == .china && brandEnum == .kia }
+
+    static func validChinaPIN(_ value: String) -> Bool {
+        (4...6).contains(value.count) && value.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    @MainActor
+    func saveChinaPIN(_ value: String, context: ModelContext) throws {
+        guard usesChinaControlPIN, Self.validChinaPIN(value) else {
+            throw KiaUserCenterError.endpointUnavailable("请输入 4 至 6 位数字 PIN")
+        }
+        guard value != pin else { return }
+        let previous = pin
+        pin = value
+        do { try context.save() }
+        catch { pin = previous; throw error }
+        // The API client captures the PIN at initialization. Retain the login session.
+        api = nil
+    }
+
     @MainActor
     func clearAPICache() {
         if let cachedClient = api as? CachedAPIClient {
@@ -689,6 +1125,17 @@ extension BBAccount {
         guard pendingMFAError == nil, let api, let authToken else {
             try await initialize(modelContext: modelContext)
             return try await loadVehicles(modelContext: modelContext)
+        }
+
+        // An onboarding check must bypass the detail cache. A failed check keeps
+        // the web session available for retry and never reconciles an empty list.
+        if let chinaAPI, safeVehicles.isEmpty {
+            let vehicles = try await chinaAPI.fetchBoundVehicles(authToken: authToken)
+            updateVehicles(vehicles: vehicles)
+            if let first = vehicles.first {
+                _ = try? await fetchChinaVehicleProfile(vin: first.vin, modelContext: modelContext)
+            }
+            return
         }
 
         do {
@@ -713,39 +1160,81 @@ extension BBAccount {
     func fetchVehicleStatus(
         for bbVehicle: BBVehicle,
         modelContext: ModelContext,
-        cached: Bool = true
+        cached: Bool = true,
+        bypassLocalCache: Bool = false,
+        singleAttempt: Bool = false
     ) async throws -> VehicleStatus {
-        // Callers get here after awaits of their own, and the recursive
-        // calls below after `initialize`/`loadVehicles` — either of which
-        // can delete this vehicle (see `BBVehicle.isLive`).
         guard bbVehicle.isLive else { throw CancellationError() }
-        guard pendingMFAError == nil, let api, let authToken else {
+        if pendingMFAError != nil || api == nil || authToken == nil {
             try await initialize(modelContext: modelContext)
-            return try await fetchVehicleStatus(for: bbVehicle, modelContext: modelContext, cached: cached)
         }
 
-        // For Kia vehicles, ensure vehicleKey is populated by refreshing if needed
-        if brandEnum == .kia && regionEnum != .europe && bbVehicle.vehicleKey == nil {
-            BBLogger.debug(.api, "BBAccount: Kia vehicle missing vehicleKey, fetching fresh data...")
+        // China status endpoints take regId. Some of those vehicles have no vehicleKey.
+        if brandEnum == .kia && regionEnum != .europe && regionEnum != .china && bbVehicle.vehicleKey == nil {
             try await loadVehicles(modelContext: modelContext)
-            return try await fetchVehicleStatus(for: bbVehicle, modelContext: modelContext, cached: cached)
+            guard bbVehicle.isLive else { throw CancellationError() }
+            guard bbVehicle.vehicleKey != nil else {
+                throw APIError(message: "Vehicle status key unavailable", errorType: .invalidVehicleSession)
+            }
         }
 
-        let vehicle = try bbVehicle.liveVehicle()
+        guard let initial = authToken else { throw APIError.failedRetryLogin() }
+        let sessionWasValid = initial.isValid
+        if !sessionWasValid {
+            try await recoverStatusSession(after: APIError(message: "Session expired", errorType: .invalidCredentials),
+                                           rejectedToken: initial, modelContext: modelContext)
+        }
+        guard let requestToken = authToken else { throw APIError.failedRetryLogin() }
+        func request(_ token: AuthToken) async throws -> VehicleStatus {
+            try Task.checkCancellation()
+            guard let api else { throw APIError.failedRetryLogin() }
+            let client = bypassLocalCache ? ((api as? CachedAPIClient)?.underlyingClient ?? api) : api
+            if singleAttempt, let china = client as? KiaChinaAPIClient {
+                if !cached { return try await china.refreshChinaVehicle(bbVehicle.liveVehicle(), authToken: token) }
+                return try await china.fetchVehicleStatus(for: bbVehicle.liveVehicle(), authToken: token,
+                                                          cached: true, allowDeviceRetry: false)
+            }
+            return try await client.fetchVehicleStatus(for: bbVehicle.liveVehicle(), authToken: token, cached: cached)
+        }
         let status: VehicleStatus
         do {
-            status = try await api.fetchVehicleStatus(for: vehicle, authToken: authToken, cached: cached)
-        } catch let error as APIError where shouldReauthenticate(for: error) {
-            try await handleAPIError(error, modelContext: modelContext)
-            guard let api = self.api, let authToken = self.authToken else {
-                throw APIError.failedRetryLogin()
-            }
-
-            status = try await api.fetchVehicleStatus(for: vehicle, authToken: authToken, cached: cached)
+            status = try await request(requestToken)
+        } catch let error as APIError where sessionWasValid && (
+            (!singleAttempt && shouldReauthenticate(for: error)) ||
+            (singleAttempt && bbVehicle.isChinaKia && error.errorType == .invalidCredentials && error.code == 401)
+        ) {
+            // Only replay a rejected read after authentication. Never retry battery protection or commands.
+            try await recoverStatusSession(after: error, rejectedToken: requestToken, modelContext: modelContext)
+            guard let fresh = authToken else { throw APIError.failedRetryLogin() }
+            status = try await request(fresh)
         }
+        try Task.checkCancellation()
         guard bbVehicle.isLive else { throw CancellationError() }
-        LiveActivityManager.shared.updateActivity(for: bbVehicle, status: status, modelContext: modelContext)
+        if !bypassLocalCache {
+            LiveActivityManager.shared.updateActivity(for: bbVehicle, status: status, modelContext: modelContext)
+        }
         return status
+    }
+
+    @MainActor
+    private func recoverStatusSession(after error: APIError, rejectedToken: AuthToken, modelContext: ModelContext) async throws {
+        if let statusSessionRecovery { return try await statusSessionRecovery.value }
+        if let current = authToken, current.accessToken != rejectedToken.accessToken, current.isValid { return }
+        let recovery = Task {
+            if error.errorType == .invalidCredentials, let china = chinaAPI {
+                let fresh = try await china.refresh(authToken: rejectedToken)
+                try Task.checkCancellation()
+                authToken = fresh
+                refreshToken = fresh.refreshToken
+                clearAPICache()
+                try modelContext.save()
+            } else {
+                try await handleAPIError(error, modelContext: modelContext)
+            }
+        }
+        statusSessionRecovery = recovery
+        defer { statusSessionRecovery = nil }
+        try await recovery.value
     }
 
     /// Maximum age of the cached vehicle list before
@@ -762,6 +1251,7 @@ extension BBAccount {
         cached: Bool = true,
         forceVehicleListRefresh: Bool = false
     ) async throws {
+        guard !vehicle.isChinaKia || !cached || forceVehicleListRefresh else { return }
         // Decide whether to also refresh the vehicle list. Manual user
         // refreshes always do (`forceVehicleListRefresh: true`). Background
         // / widget reads only do when the list is older than the threshold.
@@ -794,9 +1284,10 @@ extension BBAccount {
             }
         }
 
-        let status = try await fetchVehicleStatus(for: vehicle, modelContext: modelContext, cached: cached)
-        guard vehicle.isLive else { throw CancellationError() }
-        vehicle.updateStatus(with: status)
+        try await VehicleRefreshCoordinator.shared.refresh(
+            vehicle, context: modelContext, reason: forceVehicleListRefresh || !cached ? .manualRefresh : .homePageVisible,
+            cached: cached || regionEnum == .china
+        )
     }
 
     @MainActor
@@ -827,7 +1318,11 @@ extension BBAccount {
                 // Update existing vehicle's core data (but preserve UI state like custom names, etc.)
                 existingBBVehicle.regId = vehicle.regId
                 existingBBVehicle.model = vehicle.model
-                existingBBVehicle.fuelType = vehicle.fuelType
+                existingBBVehicle.bleFunc = vehicle.bleFunc
+                existingBBVehicle.nicknamePlate = vehicle.nicknamePlate
+                existingBBVehicle.fuelTypeRaw = FuelType.gas.rawValue
+                existingBBVehicle.fuelTypeOverrideRaw = nil
+                existingBBVehicle.evStatus = nil
                 existingBBVehicle.generation = vehicle.generation
                 // Not every region's vehicle list reports an odometer
                 // (Hyundai Canada's never does — it comes from the status
@@ -836,7 +1331,7 @@ extension BBAccount {
                 if vehicle.odometer.length > 0 {
                     existingBBVehicle.odometer = vehicle.odometer
                 }
-                existingBBVehicle.modelYear = vehicle.modelYear
+                existingBBVehicle.modelYear = vehicle.modelYear ?? existingBBVehicle.modelYear
                 existingBBVehicle.vehicleKey = vehicle.vehicleKey
                 // EU picks CCS2 vs legacy command bodies from this flag.
                 // It used to be set only when the row was created, so
@@ -905,34 +1400,40 @@ extension BBAccount {
     }
 
     @MainActor
+    @discardableResult
     func sendCommand(
         for bbVehicle: BBVehicle,
         command: VehicleCommand,
         modelContext: ModelContext,
         climatePresetName: String? = nil,
-        climatePresetIcon: String? = nil,
-        allowAuthRetry: Bool = true
-    ) async throws {
-        // Re-entered after `initialize` below, which can delete the vehicle.
-        guard bbVehicle.isLive else { throw CancellationError() }
-        guard pendingMFAError == nil, let api, let authToken else {
-            try await initialize(modelContext: modelContext)
-            // Re-entering with a freshly-initialized session: a subsequent auth
-            // failure is genuine, so don't let this path stack another retry on
-            // top of the one below (a bad session could otherwise turn a single
-            // tap into several commands at the car).
-            return try await sendCommand(
-                for: bbVehicle,
-                command: command,
-                modelContext: modelContext,
-                climatePresetName: climatePresetName,
-                climatePresetIcon: climatePresetIcon,
-                allowAuthRetry: false
-            )
+        climatePresetIcon: String? = nil
+    ) async throws -> VehicleCommandOutcome {
+        guard bbVehicle.isLive, bbVehicle.account === self else { throw CancellationError() }
+        let registration = bbVehicle.regId
+        let isClimate: Bool
+        switch command {
+        case .startClimate, .stopClimate: isClimate = bbVehicle.isChinaKia
+        default: isClimate = false
         }
+        if isClimate && !Self.pendingClimate.insert(registration).inserted {
+            throw APIError(message: "已有启动或停止请求正在处理中。")
+        }
+        defer { if isClimate { Self.pendingClimate.remove(registration) } }
+        try await RemoteControlAuth.authorize(command.verificationAction)
+        guard bbVehicle.isLive, bbVehicle.account === self, bbVehicle.regId == registration else {
+            throw CancellationError()
+        }
+        // Authenticate once per user action, including a session rebuild or retry.
+        let allowAuthRetry = pendingMFAError == nil && api != nil && authToken != nil
+        if !allowAuthRetry { try await initialize(modelContext: modelContext) }
+        try Task.checkCancellation()
+        guard bbVehicle.isLive, bbVehicle.account === self, bbVehicle.regId == registration else {
+            throw CancellationError()
+        }
+        guard pendingMFAError == nil, let api, let authToken else { throw APIError.failedRetryLogin() }
 
         // For Kia vehicles, ensure vehicleKey is populated by refreshing if needed
-        if brandEnum == .kia && regionEnum != .europe && bbVehicle.vehicleKey == nil {
+        if brandEnum == .kia && regionEnum != .europe && regionEnum != .china && bbVehicle.vehicleKey == nil {
             BBLogger.debug(.api, "BBAccount: Kia vehicle missing vehicleKey, fetching fresh data...")
             let fetchedVehicles = try await api.fetchVehicles(authToken: authToken)
 
@@ -948,11 +1449,10 @@ extension BBAccount {
         // Start Live Activity monitoring for long-running commands
         let activityType: LiveActivityType = switch command {
         case .startClimate: .climate
-        case .startCharge: .charging
         default: .none
         }
 
-        if activityType != .none {
+        if activityType != .none && !bbVehicle.isChinaKia {
             LiveActivityManager.shared.startCommandActivity(
                 for: bbVehicle,
                 type: activityType,
@@ -962,37 +1462,139 @@ extension BBAccount {
             )
         }
 
-        let vehicle = try bbVehicle.liveVehicle()
         do {
-            try await api.sendCommand(for: vehicle, command: command, authToken: authToken)
-        } catch let error as APIError where allowAuthRetry && shouldRetryCommand(after: error) {
-            BBLogger.info(.api, "BBAccount: command rejected (\(error.errorType)), re-authenticating and retrying once")
-            try await handleAPIError(error, modelContext: modelContext)
-            guard let api = self.api, let authToken = self.authToken else {
-                throw APIError.failedRetryLogin()
+            let outcome: VehicleCommandOutcome
+            do {
+                try Task.checkCancellation()
+                guard bbVehicle.isLive, bbVehicle.account === self, bbVehicle.regId == registration else {
+                    throw CancellationError()
+                }
+                let target = try bbVehicle.liveVehicle()
+                let submission = KiaChinaAPIClient.Submission()
+                outcome = try await KiaChinaAPIClient.$submission.withValue(submission) {
+                    try await api.sendCommandWithOutcome(for: target, command: command, authToken: authToken)
+                }
+                if bbVehicle.isChinaKia, let china = chinaAPI {
+                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                 target: target, client: china, token: authToken, engine: isClimate)
+                    return outcome
+                }
+            } catch let error as APIError where !isClimate && allowAuthRetry && shouldRetryCommand(after: error) {
+                try await recoverStatusSession(after: error, rejectedToken: authToken, modelContext: modelContext)
+                guard let api = self.api, let fresh = self.authToken else { throw APIError.failedRetryLogin() }
+                try Task.checkCancellation()
+                guard bbVehicle.isLive, bbVehicle.account === self, bbVehicle.regId == registration else {
+                    throw CancellationError()
+                }
+                let target = try bbVehicle.liveVehicle()
+                let submission = KiaChinaAPIClient.Submission()
+                outcome = try await KiaChinaAPIClient.$submission.withValue(submission) {
+                    try await api.sendCommandWithOutcome(for: target, command: command, authToken: fresh)
+                }
+                if bbVehicle.isChinaKia, let china = chinaAPI {
+                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                 target: target, client: china, token: fresh, engine: isClimate)
+                    return outcome
+                }
             }
-            try await api.sendCommand(for: vehicle, command: command, authToken: authToken)
+            if bbVehicle.isChinaKia {
+                NotificationCenter.default.post(name: .kiaCommandSent, object: "尚未取得执行回执")
+            } else {
+                VehicleRefreshCoordinator.shared.commandCompleted(bbVehicle, context: modelContext)
+            }
+            return outcome
+        } catch let error as APIError where error.errorType == .statusVerificationTimeout {
+            VehicleRefreshCoordinator.shared.commandCompleted(bbVehicle, context: modelContext)
+            throw error
         }
     }
 
     @MainActor
-    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
+    private func trackCommand(_ receipt: String, title: String, car: BBVehicle, target: Vehicle,
+                              client: KiaChinaAPIClient, token: AuthToken, engine: Bool = false) {
+        let registration = target.regId
+        guard car.isLive, car.account === self, car.regId == registration else { return }
+        let key = id.uuidString + "|" + registration + "|" + (engine ? "engine" : receipt)
+        Self.commandChecks.removeValue(forKey: key)?.cancel()
+        NotificationCenter.default.post(name: .kiaCommandSent, object: receipt.isEmpty
+            ? "\(title)已受理，缺少指令编号，请核对车辆状态" : "\(title)已受理，正在查询执行记录")
+        guard !receipt.isEmpty else { return }
+        Self.commandChecks[key] = ReceiptExecution.run(registration) { [weak self, weak car] in
+            defer { if !Task.isCancelled { Self.commandChecks[key] = nil } }
+            let result = try? await client.waitForCommand(msgId: receipt, vehicle: target, authToken: token) {
+                guard let self, let car else { return false }
+                return car.isLive && car.account === self && car.regId == registration && self.chinaAPI === client
+            }
+            guard !Task.isCancelled, let self, let car, car.isLive, car.account === self,
+                  car.regId == registration, self.chinaAPI === client else { return }
+            await ReceiptExecution.notify(title, result?.rawValue ?? "UNKNOWN")
+        }
+    }
+
+    @MainActor
+    func lowBeamAndHorn(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
+        try await RemoteControlAuth.authorize("开启近光灯并鸣笛")
+        guard vehicle.isLive, vehicle.account === self else { throw CancellationError() }
+        let (api, token, target) = try await chinaVehicleSession(vin: vehicle.vin, modelContext: modelContext)
+        guard target.regId == vehicle.regId else { throw APIError(message: "请重新选择车辆") }
+        try Task.checkCancellation()
+        let receipt = try await api.hornAndLight(vehicle: target, authToken: token, lowBeam: true)
+        trackCommand(receipt, title: "近光灯及鸣笛", car: vehicle, target: target, client: api, token: token)
+    }
+
+    @MainActor
+    @discardableResult
+    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
         try await sendCommand(for: vehicle, command: .lock, modelContext: modelContext)
     }
 
     @MainActor
-    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
+    @discardableResult
+    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
         try await sendCommand(for: vehicle, command: .unlock, modelContext: modelContext)
     }
 
+    // MARK: - 中国区独有控车
+
     @MainActor
+    @discardableResult
+    func hornAndFlash(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .hornAndLights, modelContext: modelContext)
+    }
+
+    @MainActor
+    @discardableResult
+    func flashLights(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .flashLights, modelContext: modelContext)
+    }
+
+    @MainActor
+    @discardableResult
+    func openWindows(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .openWindows, modelContext: modelContext)
+    }
+
+    @MainActor
+    @discardableResult
+    func closeWindows(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .closeWindows, modelContext: modelContext)
+    }
+
+    @MainActor
+    @discardableResult
+    func unlockTrunk(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .unlockTrunk, modelContext: modelContext)
+    }
+
+    @MainActor
+    @discardableResult
     func startClimate(
         _ vehicle: BBVehicle,
         options: ClimateOptions? = nil,
         modelContext: ModelContext,
         presetName: String? = nil,
         presetIcon: String? = nil
-    ) async throws {
+    ) async throws -> VehicleCommandOutcome {
         var resolvedPresetName = presetName
         var resolvedPresetIcon = presetIcon
         let climateOptions: ClimateOptions
@@ -1014,7 +1616,7 @@ extension BBAccount {
             }
         }
 
-        try await sendCommand(
+        return try await sendCommand(
             for: vehicle,
             command: .startClimate(climateOptions),
             modelContext: modelContext,
@@ -1024,98 +1626,9 @@ extension BBAccount {
     }
 
     @MainActor
-    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
+    @discardableResult
+    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
         try await sendCommand(for: vehicle, command: .stopClimate, modelContext: modelContext)
-    }
-
-    @MainActor
-    func startCharge(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
-        try await sendCommand(for: vehicle, command: .startCharge, modelContext: modelContext)
-    }
-
-    @MainActor
-    func stopCharge(_ vehicle: BBVehicle, modelContext: ModelContext) async throws {
-        try await sendCommand(for: vehicle, command: .stopCharge, modelContext: modelContext)
-    }
-
-    @MainActor
-    func setTargetSOC(_ vehicle: BBVehicle, acLevel: Int, dcLevel: Int, modelContext: ModelContext) async throws {
-        try await sendCommand(
-            for: vehicle,
-            command: .setTargetSOC(acLevel: acLevel, dcLevel: dcLevel),
-            modelContext: modelContext
-        )
-    }
-
-    /// Sets when the vehicle's off-peak charging starts and stops. The
-    /// rest of its schedule stays as the vehicle has it.
-    @MainActor
-    func setOffPeakHours(
-        _ vehicle: BBVehicle,
-        window: ChargingSchedule.OffPeakWindow,
-        modelContext: ModelContext
-    ) async throws {
-        try await sendCommand(
-            for: vehicle,
-            command: .setChargingSchedule(window),
-            modelContext: modelContext
-        )
-    }
-}
-
-// MARK: - EV Trip Details
-
-extension BBAccount {
-    /// Fetches EV trip summaries for a vehicle. Returns nil if the API doesn't support this feature.
-    @MainActor
-    func fetchEVTripSummary(for bbVehicle: BBVehicle, modelContext: ModelContext) async throws -> [EVTripSummary]? {
-        guard pendingMFAError == nil, let api, let authToken else {
-            try await initialize(modelContext: modelContext)
-            return try await fetchEVTripSummary(for: bbVehicle, modelContext: modelContext)
-        }
-
-        let vehicle = try bbVehicle.liveVehicle()
-
-        do {
-            return try await api.fetchEVTripSummary(for: vehicle, authToken: authToken)
-        } catch let error as APIError where shouldReauthenticate(for: error) {
-            try await handleAPIError(error, modelContext: modelContext)
-            guard let api = self.api, let authToken = self.authToken else {
-                throw APIError.failedRetryLogin()
-            }
-            return try await api.fetchEVTripSummary(for: vehicle, authToken: authToken)
-        }
-    }
-
-    /// Fetches per-trip details for a specific day. Returns nil if the API
-    /// doesn't support this feature (only Hyundai Europe today).
-    @MainActor
-    func fetchEVTripInfo(for bbVehicle: BBVehicle, date: Date, modelContext: ModelContext) async throws -> [EVTripInfo]? {
-        guard pendingMFAError == nil, let api, let authToken else {
-            try await initialize(modelContext: modelContext)
-            return try await fetchEVTripInfo(for: bbVehicle, date: date, modelContext: modelContext)
-        }
-
-        let vehicle = try bbVehicle.liveVehicle()
-
-        do {
-            return try await api.fetchEVTripInfo(for: vehicle, authToken: authToken, date: date)
-        } catch let error as APIError where shouldReauthenticate(for: error) {
-            try await handleAPIError(error, modelContext: modelContext)
-            guard let api = self.api, let authToken = self.authToken else {
-                throw APIError.failedRetryLogin()
-            }
-            return try await api.fetchEVTripInfo(for: vehicle, authToken: authToken, date: date)
-        }
-    }
-
-    /// The trip-history capabilities of the account's API. Delegates to the
-    /// client (like `supportsMFA`) so new brand support in BetterBlueKit
-    /// lights up without app changes. Empty until the client is initialized;
-    /// the UI re-evaluates once startup init completes.
-    @MainActor
-    var supportedEVTripTypes: [EVTripType] {
-        api?.supportedEVTripTypes() ?? []
     }
 }
 
@@ -1127,20 +1640,24 @@ extension BBAccount {
     /// cameras, shoots, and uploads, which takes a few minutes.
     @MainActor
     func requestSurroundViewCapture(for bbVehicle: BBVehicle, modelContext: ModelContext) async throws {
-        guard pendingMFAError == nil, let api, let authToken else {
+        guard bbVehicle.isLive, bbVehicle.account === self else { throw CancellationError() }
+        try await RemoteControlAuth.authorize("请求车辆拍摄环视影像")
+        if pendingMFAError != nil || api == nil || authToken == nil {
             try await initialize(modelContext: modelContext)
-            return try await requestSurroundViewCapture(for: bbVehicle, modelContext: modelContext)
         }
-
+        guard pendingMFAError == nil, let api, let authToken else { throw APIError.failedRetryLogin() }
+        guard bbVehicle.isLive, bbVehicle.account === self else { throw CancellationError() }
         let vehicle = try bbVehicle.liveVehicle()
 
         do {
+            try Task.checkCancellation()
             try await api.requestSurroundViewCapture(for: vehicle, authToken: authToken)
         } catch let error as APIError where shouldReauthenticate(for: error) {
             try await handleAPIError(error, modelContext: modelContext)
             guard let api = self.api, let authToken = self.authToken else {
                 throw APIError.failedRetryLogin()
             }
+            try Task.checkCancellation()
             try await api.requestSurroundViewCapture(for: vehicle, authToken: authToken)
         }
     }
@@ -1218,12 +1735,6 @@ extension BBAccount {
         api?.supportsSurroundView() ?? false
     }
 
-    /// Whether this account's client can write charging schedules.
-    @MainActor
-    var supportsChargingSchedule: Bool {
-        api?.supportsChargingSchedule() ?? false
-    }
-
     /// Whether this account's API can ask the vehicle for a NEW capture.
     /// Always a subset of `supportsSurroundView` — Kia US can show the
     /// gallery the vehicle has already uploaded but has no known capture
@@ -1241,9 +1752,14 @@ extension BBAccount {
     static func removeAccount(_ account: BBAccount, modelContext: ModelContext) {
         // 退出登录：先清安全存储，避免删除本地账号后 token 仍留在 Keychain
         KeychainTokenStore.delete(account: account.id.uuidString)
+        for car in account.safeVehicles {
+            if let receipt = car.offlinePages.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value {
+                ReservationNotice.remove(receipt)
+            }
+        }
+        KiaPageCache(account: account.id).removeAccount()
         if account.regionEnum == .china {
-            ChinaCredentialStore.shared.delete(.uarsToken)
-            ChinaCredentialStore.shared.delete(.tokenCode)
+            ChinaCredentialStore.shared.clearAll()
         }
         modelContext.delete(account)
 
@@ -1255,11 +1771,75 @@ extension BBAccount {
         }
     }
 
+    /// 完整退出登录：1. 尽力调用服务端登出 2. 清理本地凭据与缓存 3. 移除账号与车辆。
+    @MainActor
+    static func logoutAndRemoveAccount(_ account: BBAccount, modelContext: ModelContext) async {
+        if account.regionEnum == .china, account.brandEnum == .kia {
+            let api = account.chinaAPI ?? account.makeChinaClient(modelContext: modelContext)
+            if let api, let token = account.authToken {
+                try? await api.deviceLogout(authToken: token)
+            }
+        }
+        removeAccount(account, modelContext: modelContext)
+    }
+
+    /// 中国区用户中心：读取用户资料（`GET /api/v1/user/profile`）。
+    @MainActor
+    func fetchChinaUserProfile(modelContext: ModelContext) async throws -> KiaUserProfile {
+        guard regionEnum == .china, brandEnum == .kia,
+              let api = chinaAPI ?? makeChinaClient(modelContext: modelContext),
+              let token = authToken else {
+            throw KiaUserCenterError.authenticationRequired("缺少有效登录会话")
+        }
+        let result = try await api.fetchUserProfile(authToken: token)
+        guard !isDeleted, self.modelContext != nil else { throw CancellationError() }
+        // Do not retain the server's avatar URL (it can contain a signed query).
+        let local = KiaUserProfile(userId: result.userId, name: result.name, nickName: result.nickName,
+                                   phone: result.phone, email: result.email, birthdate: result.birthdate,
+                                   country: result.country, language: result.language, signUpDate: result.signUpDate)
+        KiaPageCache(account: id).save(local, as: "identity")
+        return result
+    }
+
+    @MainActor
+    func avatarSession(modelContext: ModelContext) async throws -> (KiaChinaAPIClient, String) {
+        guard regionEnum == .china, brandEnum == .kia,
+              let api = chinaAPI ?? makeChinaClient(modelContext: modelContext),
+              let token = await currentAccessTokenForWeb(), !token.isEmpty else {
+            throw KiaUserCenterError.authenticationRequired("缺少有效登录会话")
+        }
+        return (api, token)
+    }
+
+    /// Only an explicit tap checks the account’s saved PIN.
+    @MainActor
+    func verifySavedChinaPIN(modelContext: ModelContext) async throws {
+        guard usesChinaControlPIN, Self.validChinaPIN(pin),
+              let api = chinaAPI ?? makeChinaClient(modelContext: modelContext),
+              let token = authToken else {
+            throw KiaUserCenterError.authenticationRequired("缺少有效登录会话")
+        }
+        guard let proof = try await api.verifyUserPin(pin: pin, authToken: token), !proof.isEmpty else {
+            throw KiaUserCenterError.endpointUnavailable("服务端未确认 PIN")
+        }
+    }
+
+    /// 中国区用户中心：查询微信绑定状态（严格只读，不执行解绑）。
+    @MainActor
+    func fetchChinaWechatBindStatus(modelContext: ModelContext) async throws -> KiaWechatBindStatus {
+        guard regionEnum == .china, brandEnum == .kia,
+              let api = chinaAPI ?? makeChinaClient(modelContext: modelContext) else {
+            throw KiaUserCenterError.endpointUnavailable("仅支持中国区起亚账号")
+        }
+        return try await api.fetchWechatBindStatus()
+    }
+
     @MainActor
     static func updateAccount(_ account: BBAccount, password: String, pin: String,
                               refreshToken: String, modelContext: ModelContext) {
         account.password = password
-        account.pin = pin
+        // Login credential updates never overwrite a China remote-control PIN.
+        if !account.usesChinaControlPIN { account.pin = pin }
         account.refreshToken = refreshToken
 
         do {
@@ -1365,5 +1945,184 @@ enum KeychainTokenStore {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
+    }
+}
+
+// MARK: - 只读诊断（仅 DEBUG）
+
+#if DEBUG
+extension BBAccount {
+    @MainActor
+    private func diagVehicle(_ vin: String) -> Vehicle? {
+        guard let bb = safeVehicles.first(where: { $0.vin == vin }) else { return nil }
+        return (try? bb.liveVehicle()) ?? Vehicle(
+            vin: bb.vin, regId: bb.regId, model: bb.model, accountId: id,
+            fuelType: bb.fuelType, generation: bb.generation, odometer: bb.odometer)
+    }
+
+    @MainActor
+    func diagRawStatus(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken, let v = diagVehicle(vin) else { return [:] }
+        return (try? await api.fetchRawVehicleStatus(for: v, authToken: token)) ?? [:]
+    }
+
+    @MainActor
+    func diagTmuFeature(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken else { return [:] }
+        return (try? await api.fetchTmuFeature(authToken: token)) ?? [:]
+    }
+
+    #if DEBUG
+    @MainActor
+    func bindingCheckResult(context: ModelContext) async -> String {
+        guard authToken != nil else { return "NO_SESSION" }
+        do { try await initialize(modelContext: context) }
+        catch { return "SESSION_REFRESH_FAILED" }
+        guard let chinaAPI, let authToken else { return "NO_CLIENT" }
+        do { return try await chinaAPI.hasBoundCars(authToken: authToken) ? "BOUND" : "EMPTY" }
+        catch let error as APIError {
+            if error.message.contains("HTTP 400") { return "HTTP_400" }
+            if error.message.contains("用户标识") { return "MISSING_UID" }
+            return "CARS_FAILED_\(error.errorType)"
+        } catch { return "TRANSPORT_FAILED" }
+    }
+    #endif
+
+    @MainActor
+    func runK5HandoffReads(vin: String, nccwOnly: Bool = false) async -> [[String: Any]] {
+        let client = chinaAPI ?? modelContext.flatMap { makeChinaClient(modelContext: $0) }
+        let token = authToken
+        let vehicle = diagVehicle(vin)
+        guard let client, let token, let vehicle else {
+            return [["business": "prerequisites", "status": "NOT_RUN",
+                     "hasClient": client != nil, "hasUserSession": token != nil,
+                     "hasVehicle": vehicle != nil]]
+        }
+        return await client.runK5HandoffReads(vehicle: vehicle, authToken: token, nccwOnly: nccwOnly)
+    }
+
+    @MainActor
+    func diagVehicleProfile(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken, let vehicle = diagVehicle(vin) else { return [:] }
+        return (try? await api.fetchVehicleProfile(vehicle: vehicle, authToken: token).redactedDictionary()) ?? [:]
+    }
+
+    @MainActor
+    func diagSvcAuthInfo(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI else { return [:] }
+        return (try? await api.fetchSvcAuthInfo(vin: vin, ccs2: false)) ?? [:]
+    }
+
+    @MainActor
+    func diagNoticeList(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken else { return [:] }
+        return (try? await api.fetchNoticeList(authToken: token)) ?? [:]
+    }
+
+    @MainActor
+    func diagUrgentNotice(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken else { return [:] }
+        return (try? await api.fetchUrgentNotice(ccs2: false, authToken: token)) ?? [:]
+    }
+
+    @MainActor
+    func diagCPWSetup(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return [:] }
+        return (await api.fetchCPWSetup(vehicleId: bb.regId, authToken: token)) ?? [:]
+    }
+
+    @MainActor
+    func diagDriveHistory(vin: String) async -> [String: Any] {
+        await fetchChinaDriveHistoryFor(vin: vin, periodTarget: 1)
+    }
+
+    @MainActor
+    func diagPushSettings(vin: String) async -> [String: Any] {
+        (await fetchChinaPushSettings()) ?? [:]
+    }
+
+    @MainActor
+    func diagSharedMembers(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken,
+              let bb = safeVehicles.first(where: { $0.vin == vin }) else { return [:] }
+        return (try? await api.fetchSharedMembers(userId: id.uuidString, carId: bb.regId,
+                                                  authToken: token)) ?? [:]
+    }
+
+    @MainActor
+    func diagWeather(vin: String) async -> [String: Any] {
+        guard let api = chinaAPI, let token = authToken else { return [:] }
+        let vehicleLoc = safeVehicles.first(where: { $0.vin == vin })?.location
+        let lat = vehicleLoc?.latitude ?? 39.9042
+        let lon = vehicleLoc?.longitude ?? 116.4074
+        return (try? await api.fetchWeather(callType: "1", cityId: 2, lat: lat, lon: lon, authToken: token)) ?? [:]
+    }
+}
+#endif
+
+extension BBAccount {
+    /// 获取中国区天气（WGS-84 坐标直接可用，无需 BD-09 转换）。
+    @MainActor
+    func fetchChinaWeather(lat: Double, lon: Double) async -> KiaWeatherSnapshot? {
+        guard brandEnum == .kia, regionEnum == .china else { return nil }
+        guard let api = unwrapChinaClient(api), let token = authToken else { return nil }
+        return try? await api.fetchWeatherSnapshot(lat: lat, lon: lon, authToken: token)
+    }
+}
+
+
+// MARK: - 中国区客户端解包（api 可能是 CachedAPIClient 包装）
+
+/// 解包中国区客户端（两处调用点均在 @MainActor 上下文）
+@MainActor
+func unwrapChinaClient(_ api: (any APIClientProtocol)?) -> KiaChinaAPIClient? {
+    if let c = api as? KiaChinaAPIClient { return c }
+    if let cached = api as? CachedAPIClient {
+        return cached.underlyingClient as? KiaChinaAPIClient
+    }
+    return nil
+}
+
+@MainActor
+enum ReservationNotice {
+    static let key = "engine-receipt-v1"
+    static func identifiers(_ receipt: KiaReservationReceipt) -> [String] {
+        ["before", "due", "result"].map { "reservation-" + receipt.version.uuidString + "-" + $0 }
+    }
+
+    static func remove(_ receipt: KiaReservationReceipt) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: identifiers(receipt))
+        center.removeDeliveredNotifications(withIdentifiers: identifiers(receipt))
+    }
+
+    static func schedule(_ receipt: KiaReservationReceipt, test: Bool = false) async -> String {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard [.authorized, .provisional].contains(settings.authorizationStatus) else {
+            return "未开启通知权限，无法安排本机提醒"
+        }
+        let ids = identifiers(receipt)
+        var count = 0
+        for (index, fire) in [receipt.scheduled.addingTimeInterval(-300), receipt.scheduled].enumerated() {
+            guard fire > Date.now else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = test ? "预约提醒自检" : (index == 0 ? "距预约启动还有 5 分钟" : "已到预约启动时间")
+            content.body = test ? "仅测试本机通知，未设置预约或启动车辆" :
+                (index == 0 ? "请确认车辆位于通风安全的环境。" : "已到计划时间。执行结果以车辆回执为准，点此查看。")
+            content.sound = .default
+            var parts = KiaEngineReservation.calendar.dateComponents([.year,.month,.day,.hour,.minute,.second], from: fire)
+            parts.timeZone = KiaEngineReservation.timeZone
+            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            do {
+                try await center.add(UNNotificationRequest(identifier: ids[index], content: content, trigger: trigger))
+                count += 1
+            } catch {
+                remove(receipt)
+                return "提醒安排失败，请检查通知设置"
+            }
+        }
+        return count == 2 ? "已安排提前 5 分钟和到点提醒" : count == 1 ? "已安排到点提醒" : "预约时间已过"
     }
 }

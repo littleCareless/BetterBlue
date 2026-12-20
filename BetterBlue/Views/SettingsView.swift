@@ -21,7 +21,51 @@ extension Bundle {
     }
 }
 
+struct WidgetButtonSettings: View {
+    var body: some View {
+        DSForm {
+            Section {
+                ForEach(1...4, id: \.self) { slot in
+                    WidgetSlotToggle(slot: slot)
+                }
+            } footer: {
+                Text("各尺寸默认跟随控车首页前四个操作。关闭「跟随首页操作」后，下方设置生效。长按桌面小组件，选择「编辑小组件」可单独调整各位置的动作与颜色。隐藏后其余按钮自动排列。")
+            }
+        }.navigationTitle("桌面小组件按钮")
+    }
+}
+
+private struct WidgetSlotToggle: View {
+    let slot: Int
+    @AppStorage private var visible: Bool
+
+    init(slot: Int) {
+        self.slot = slot
+        _visible = AppStorage(wrappedValue: true, "widget.slot.\(slot).visible", store: UserDefaults(suiteName: AppIdentifiers.appGroup))
+    }
+
+    var body: some View {
+        Toggle("显示按钮 \(slot)", isOn: $visible)
+            .onChange(of: visible) { WidgetCenter.shared.reloadAllTimelines() }
+    }
+}
+
 struct SettingsView: View {
+    enum Scope {
+        case all, accounts, vehicles, preferences
+
+        var title: String {
+            switch self {
+            case .all: "设置"
+            case .accounts: "账号管理"
+            case .vehicles: "车辆管理"
+            case .preferences: "应用设置"
+            }
+        }
+    }
+
+    var scope: Scope = .all
+
     @Environment(\.modelContext) private var modelContext
     @Query private var accounts: [BBAccount]
     @Query(
@@ -37,318 +81,254 @@ struct SettingsView: View {
     @State private var showingLiveActivitiesInfo = false
     @State private var showingExportSheet = false
 
-    // MARK: - Nightly charge check
-
-    private var showsNightlyChargeCheck: Bool {
-        appSettings.liveActivitiesEnabled
-            && displayedVehicles.contains { $0.fuelType.hasElectricCapability }
-    }
-
-    /// The check time as a date for the picker; picking one makes it the
-    /// user's own time instead of the schedule-derived default.
-    private var nightlyCheckTimeBinding: Binding<Date> {
-        Binding(
-            get: {
-                LiveActivityManager.nightlyCheckTime(for: displayedVehicles).date(on: Date()) ?? Date()
-            },
-            set: { date in
-                let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-                appSettings.nightlyChargeCheckMinutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    @ViewBuilder
+    private var vehicleSection: some View {
+        if !displayedVehicles.isEmpty {
+            Section {
+                ForEach(displayedVehicles, id: \.id) { bbVehicle in
+                    NavigationLink(destination: VehicleInfoView(
+                        bbVehicle: bbVehicle,
+                    )) {
+                        DSInfoRow(bbVehicle.displayName, value: bbVehicle.vin, symbol: "car.side")
+                    }
+                }
+                .onMove(perform: moveVehicles)
+                .onDelete(perform: hideVehicles)
+            } header: {
+                Text("车辆")
             }
-        )
-    }
-
-    private var nightlyCheckFooter: String {
-        let explanation = "Each night at this time, BetterBlue checks whether your EV has started charging "
-            + "and, if it has, starts its Live Activity — no need to open the app."
-        if appSettings.nightlyChargeCheckMinutes == nil,
-           let fallback = LiveActivityManager.defaultNightlyCheckTime(for: displayedVehicles) {
-            return explanation + " Set to 5 minutes after \(fallback.vehicleName)'s "
-                + "\(fallback.offPeakStart.localizedString) off-peak start."
         }
-        return explanation
+        if displayedVehicles.isEmpty, scope == .vehicles {
+            ContentUnavailableView("暂无车辆", systemImage: "car.side")
+        }
     }
 
-    private func syncNightlyCheck() {
-        Task { await LiveActivityManager.shared.syncNightlyCheck() }
-    }
+    private struct AccountManagementRow: View {
+        let account: BBAccount
+        let onLogout: (BBAccount) -> Void
+        @State private var confirmingLogout = false
 
-    var body: some View {
-        NavigationView {
-            List {
-                // Vehicles section for display management
-                let allVehicles = displayedVehicles
-                if !allVehicles.isEmpty {
-                    Section {
-                        ForEach(displayedVehicles, id: \.id) { bbVehicle in
-                            NavigationLink(destination: VehicleInfoView(
-                                bbVehicle: bbVehicle,
-                            )) {
-                                VStack(alignment: .leading) {
-                                    Text(bbVehicle.displayName)
-                                        .font(.headline)
-                                    Text("VIN：\(bbVehicle.vin)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                        .onMove(perform: moveVehicles)
-                        .onDelete(perform: hideVehicles)
-                    } header: {
-                        Text("车辆")
-                    }
-                }
-
-                Section {
-                    ForEach(accounts) { account in
-                        NavigationLink(destination: AccountInfoView(
-                            account: account,
-                        )) {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(account.username)
-                                        .font(.headline)
-                                    Text(account.brandEnum.displayName)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-
-                                Spacer()
-                            }
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                pendingLogout = account
-                            } label: {
-                                Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                            }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("账号")
-                        Spacer()
-                        NavigationLink {
-                            AddAccountView()
-                        } label: {
-                            Text("添加账号")
-                                .expandedTapTarget()
-                        }
-                        .font(.caption)
-                        .foregroundColor(.blue)
-                    }
-                }
-
-                Section {
-                    Picker("刷新间隔", selection: $appSettings.widgetRefreshInterval) {
-                        ForEach(WidgetRefreshInterval.allCases, id: \.rawValue) { interval in
-                            Text(interval.displayName).tag(interval)
-                        }
-                    }
-                    Toggle("小组件通知", isOn: $appSettings.notificationsEnabled)
-                    Toggle(isOn: $appSettings.liveActivitiesEnabled) {
-                        HStack(spacing: 6) {
-                            Text("实时活动")
-                            Button {
-                                showingLiveActivitiesInfo = true
-                            } label: {
-                                Text("测试版")
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(DSColor.accent)
-                                    .foregroundColor(DSColor.textOnAccent)
-                                    .clipShape(Capsule())
-                                    .expandedTapTarget()
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if showsNightlyChargeCheck {
-                        Toggle("充电开始时启动", isOn: $appSettings.nightlyChargeCheckEnabled)
-                        if appSettings.nightlyChargeCheckEnabled {
-                            DatePicker(
-                                "检查时间",
-                                selection: nightlyCheckTimeBinding,
-                                displayedComponents: .hourAndMinute
-                            )
-                            if appSettings.nightlyChargeCheckMinutes != nil,
-                               LiveActivityManager.defaultNightlyCheckTime(for: displayedVehicles) != nil {
-                                Button("使用充电计划时间") {
-                                    appSettings.nightlyChargeCheckMinutes = nil
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Text("小组件设置")
-                } footer: {
-                    if showsNightlyChargeCheck, appSettings.nightlyChargeCheckEnabled {
-                        Text(nightlyCheckFooter)
-                    }
-                }
-                .onChange(of: appSettings.liveActivitiesEnabled) { syncNightlyCheck() }
-                .onChange(of: appSettings.nightlyChargeCheckEnabled) { syncNightlyCheck() }
-                .onChange(of: appSettings.nightlyChargeCheckMinutes) { syncNightlyCheck() }
-
-                Section {
-                    Picker("距离单位", selection: $appSettings.preferredDistanceUnit) {
-                        ForEach(Distance.Units.allCases) { unit in
-                            Text(unit.displayName).tag(unit)
-                        }
-                    }
-
-                    Picker("温度单位", selection: $appSettings.preferredTemperatureUnit) {
-                        ForEach(Temperature.Units.allCases) { unit in
-                            Text(unit.displayName).tag(unit)
-                        }
-                    }
-
-                    // Only the EV trip screen uses it, so hide it from
-                    // gas-only garages.
-                    if displayedVehicles.contains(where: { $0.fuelType.hasElectricCapability }) {
-                        Picker("能耗单位", selection: $appSettings.preferredEfficiencyUnit) {
-                            ForEach(EfficiencyUnit.allCases) { unit in
-                                Text(unit.abbreviation).tag(unit)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("单位")
-                }
-
-                Section {
-                    Toggle("调试模式", isOn: $appSettings.debugModeEnabled)
-
-                    if appSettings.debugModeEnabled {
-                        #if DEBUG
-                            NavigationLink("地图居中调试") {
-                                MapCenteringDebugView()
-                            }
-                        #endif
-
-                        NavigationLink("网络日志") {
-                            HTTPLogView()
-                        }
-
-                        NavigationLink("同步诊断") {
-                            DiagnosticInfoView()
-                        }
-
-                        NavigationLink("小组件状态") {
-                            WidgetStatusDebugView()
-                        }
-                    }
-
-                    Button("清除所有数据") {
-                        showingClearDataAlert = true
-                    }
-                    .foregroundColor(.red)
-
-                    if let result = clearDataResult {
-                        Text(result)
-                            .font(.caption)
-                            .foregroundColor(result.contains("Error") ? .red : .green)
-                    }
-
-                    Button("导出调试数据") {
-                        showingExportSheet = true
-                    }
-
-                    // Outside debug mode on purpose: it's how a tester whose
-                    // app froze and was killed — no crash log for TestFlight
-                    // to attach — can still send the hang's call stack.
-                    let systemReports = SystemDiagnostics.shared.reportURLs
-                    if !systemReports.isEmpty {
-                        ShareLink(items: systemReports) {
-                            Text("分享崩溃报告（\(systemReports.count)）")
-                        }
-                    }
-                } header: {
-                    Text("调试设置")
-                }
-
-                Section {
-                    // Walk-away-lock Shortcuts guide hidden until the packaged
-                    // shortcut is ready to distribute.
-                    // NavigationLink(destination: WalkAwayLockGuideView()) {
-                    //     Label("离车自动上锁", systemImage: "car.side.lock")
-                    // }
-                    NavigationLink(destination: TroubleshootingView()) {
-                        Label("故障排查", systemImage: "questionmark.circle")
-                    }
-                } header: {
-                    Text("帮助")
-                }
-
-                // About section with version and GitHub links
-                Section {
-                    if let version = Bundle.main.releaseVersionNumber, let build = Bundle.main.buildVersionNumber {
-                        HStack {
-                            Label("版本号", systemImage: "calendar")
-                            Spacer()
-                            Text(version)
-                        }
-                        HStack {
-                            Label("构建号", systemImage: "swift")
-                            Spacer()
-                            Text(build)
-                        }
-                    }
-
-                    Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlue")!) {
-                        Label("应用源码", systemImage: "location.app")
-                    }
-
-                    Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlueKit")!) {
-                        Label("客户端源码", systemImage: "apple.terminal")
-                    }
-                } header: {
-                    Text("关于")
-                }
-
-                Section {
-                    Link(destination: URL(string: "https://apps.apple.com/qa/developer/mark-schmidt/id1502505700")!) {
-                        Label("我的其他应用", systemImage: "storefront")
-                    }
-                } header: {
-                    Text("推荐")
-                } footer: {
-                    let link = "[Mark Schmidt](https://markschmidt.io)"
-                    if let mailLink = try? AttributedString(markdown: "Created by \(link)") {
-                        Text(mailLink)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
+        var body: some View {
+            NavigationLink {
+                AccountInfoView(account: account)
+            } label: {
+                DSInfoRow(account.username, value: account.brandEnum.displayName, symbol: "person")
             }
-            .confirmationDialog("退出登录？", isPresented: Binding(
-                get: { pendingLogout != nil },
-                set: { if !$0 { pendingLogout = nil } }
-            ), titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
-                    if let acc = pendingLogout { logout(acc) }
-                    pendingLogout = nil
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                // The swipe only asks for confirmation. A destructive swipe
+                // would animate the row away before the dialog is anchored.
+                Button {
+                    confirmingLogout = true
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                 }
-                Button("取消", role: .cancel) { pendingLogout = nil }
+                .tint(.red)
+            }
+            .confirmationDialog("退出登录？", isPresented: $confirmingLogout, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) { onLogout(account) }
+                Button("取消", role: .cancel) {}
             } message: {
                 Text("将删除该账号及其车辆数据，并从钥匙串清除登录凭证。")
             }
-            // 设计系统：页面用画布底色，分组行用卡片面色，去掉系统默认的背景与分隔涂层。
-            .scrollContentBackground(.hidden)
-            .background(DSColor.canvas)
-            .listRowBackground(DSColor.surface)
-            .listRowSeparatorTint(DSColor.separator)
-            .tint(DSColor.accent)
-            .navigationTitle("设置")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("完成") {
-                        dismiss()
-                    }
+        }
+    }
+
+    private var accountSection: some View {
+        Section {
+            ForEach(accounts) { account in
+                AccountManagementRow(account: account, onLogout: logout)
+            }
+        } header: {
+            HStack {
+                Text("账号")
+                Spacer()
+                NavigationLink {
+                    AddAccountView()
+                } label: {
+                    Text("添加账号")
+                        .expandedTapTarget()
                 }
+                .font(.caption)
+                .foregroundStyle(DSColor.accent)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var preferenceSections: some View {
+        Section {
+            Picker("刷新间隔", selection: $appSettings.widgetRefreshInterval) {
+                ForEach(WidgetRefreshInterval.allCases, id: \.rawValue) { interval in
+                    Text(interval.displayName).tag(interval)
+                }
+            }
+            NavigationLink("桌面小组件按钮") { WidgetButtonSettings() }
+            Toggle("小组件通知", systemImage: "bell", isOn: $appSettings.notificationsEnabled)
+            Toggle(isOn: $appSettings.liveActivitiesEnabled) {
+                HStack(spacing: 6) {
+                    Text("实时活动")
+                    Button {
+                        showingLiveActivitiesInfo = true
+                    } label: {
+                        Text("测试版")
+                            .font(.caption2)
+                            .fontWeight(.bold)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(DSColor.accent)
+                            .foregroundColor(DSColor.textOnAccent)
+                            .clipShape(Capsule())
+                            .expandedTapTarget()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        } header: {
+            Text("小组件设置")
+        }
+
+        Section {
+            Picker("距离单位", selection: $appSettings.preferredDistanceUnit) {
+                ForEach(Distance.Units.allCases) { unit in
+                    Text(unit.displayName).tag(unit)
+                }
+            }
+
+            Picker("温度单位", selection: $appSettings.preferredTemperatureUnit) {
+                ForEach(Temperature.Units.allCases) { unit in
+                    Text(unit.displayName).tag(unit)
+                }
+            }
+
+        } header: {
+            Text("单位")
+        }
+
+        Section {
+            Toggle("调试模式", isOn: $appSettings.debugModeEnabled)
+
+            if appSettings.debugModeEnabled {
+                #if DEBUG
+                    NavigationLink("地图居中调试") {
+                        MapCenteringDebugView()
+                    }
+                #endif
+
+                DSNavigationLink("网络日志", systemImage: "doc.text") {
+                    HTTPLogView()
+                }
+
+                DSNavigationLink("同步诊断", systemImage: "stethoscope") {
+                    DiagnosticInfoView()
+                }
+
+            }
+
+            Button("清除所有数据") {
+                showingClearDataAlert = true
+            }
+            .foregroundColor(.red)
+
+            if let result = clearDataResult {
+                Text(result)
+                    .font(.caption)
+                    .foregroundColor(result.contains("Error") ? .red : .green)
+            }
+
+            Button("导出调试数据") {
+                showingExportSheet = true
+            }
+
+            // Outside debug mode on purpose: it's how a tester whose
+            // app froze and was killed — no crash log for TestFlight
+            // to attach — can still send the hang's call stack.
+            let systemReports = SystemDiagnostics.shared.reportURLs
+            if !systemReports.isEmpty {
+                ShareLink(items: systemReports) {
+                    Text("分享崩溃报告（\(systemReports.count)）")
+                }
+            }
+        } header: {
+            Text("调试设置")
+        }
+
+        if scope == .all {
+            Section("帮助") {
+                NavigationLink(destination: TroubleshootingView()) {
+                    Label("故障排查", systemImage: "questionmark.circle")
+                }
+            }
+        }
+
+        // About section with version and GitHub links
+        Section {
+            if let version = Bundle.main.releaseVersionNumber, let build = Bundle.main.buildVersionNumber {
+                HStack {
+                    Label("版本号", systemImage: "calendar")
+                    Spacer()
+                    Text(version)
+                }
+                HStack {
+                    Label("构建号", systemImage: "swift")
+                    Spacer()
+                    Text(build)
+                }
+            }
+
+            Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlue")!) {
+                Label("应用源码", systemImage: "location.app")
+            }
+
+            Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlueKit")!) {
+                Label("客户端源码", systemImage: "apple.terminal")
+            }
+        } header: {
+            Text("关于")
+        }
+
+        Section {
+            Link(destination: URL(string: "https://apps.apple.com/qa/developer/mark-schmidt/id1502505700")!) {
+                Label("我的其他应用", systemImage: "storefront")
+            }
+        } header: {
+            Text("推荐")
+        } footer: {
+            let link = "[Mark Schmidt](https://markschmidt.io)"
+            if let mailLink = try? AttributedString(markdown: "Created by \(link)") {
+                Text(mailLink)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var settingsList: some View {
+        DSList {
+            if scope == .all || scope == .vehicles { vehicleSection }
+            if scope == .all || scope == .accounts { accountSection }
+            if scope == .all || scope == .preferences { preferenceSections }
+        }
+        .tint(DSColor.accent)
+        .navigationTitle(scope.title)
+        .navigationBarTitleDisplayMode(scope == .all ? .automatic : .inline)
+        .toolbar {
+            if scope == .all {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            if scope == .vehicles, !displayedVehicles.isEmpty {
+                ToolbarItem(placement: .navigationBarTrailing) { EditButton() }
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if scope == .all {
+                NavigationView { settingsList }
+            } else {
+                settingsList
             }
         }
         .alert("清除所有数据", isPresented: $showingClearDataAlert) {
@@ -370,10 +350,15 @@ struct SettingsView: View {
         }
     }
 
-    @State private var pendingLogout: BBAccount?
-
     private func logout(_ account: BBAccount) {
-        BBAccount.removeAccount(account, modelContext: modelContext)
+        for vehicle in account.safeVehicles {
+            CommandCompletionWatcher.cancel(vin: vehicle.vin)
+        }
+        ProfileAvatarCache.shared.clearAll()
+        UserCenterIdentity.clearCache(accountId: account.id)
+        Task { @MainActor in
+            await BBAccount.logoutAndRemoveAccount(account, modelContext: modelContext)
+        }
     }
 
     private func deleteAccounts(offsets: IndexSet) {
@@ -494,6 +479,8 @@ private struct DebugExportSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
+                    .dsSafeScrollEdges()
+                    .background(DSPageBackdrop())
                 }
             }
             .navigationTitle("调试导出")
@@ -562,12 +549,7 @@ private struct LiveActivitiesInfoSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("功能说明")
                             .font(.headline)
-                        Text(
-                            "When enabled, BetterBlue will display a Live Activity on your " +
-                            "Lock Screen and Dynamic Island while your vehicle is charging. " +
-                            "The Live Activity shows real-time charging progress without " +
-                            "needing to open the app."
-                        )
+                        Text("开启后，可在锁屏和灵动岛查看车辆活动。")
                         .foregroundColor(.secondary)
                     }
 
@@ -575,12 +557,7 @@ private struct LiveActivitiesInfoSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("工作原理")
                             .font(.headline)
-                        Text(
-                            "为了让实时活动保持更新，应用会注册" +
-                            "device with a lightweight backend service that periodically " +
-                            "sends silent push notifications to wake the app and refresh " +
-                            "the charging status."
-                        )
+                        Text("应用通过静默推送唤醒并刷新车辆状态。")
                         .foregroundColor(.secondary)
                     }
 
@@ -643,18 +620,17 @@ private struct LiveActivitiesInfoSheet: View {
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(DSColor.accent)
-                                .foregroundColor(DSColor.textOnAccent)
-                                .clipShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .controlSize(.large)
+                        .buttonStyle(.glassProminent)
                     }
 
                     Spacer(minLength: 20)
                 }
                 .padding()
             }
+            .dsSafeScrollEdges()
+            .background(DSPageBackdrop())
             .navigationTitle("关于实时活动")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

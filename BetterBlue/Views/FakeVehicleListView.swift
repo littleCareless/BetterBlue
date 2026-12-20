@@ -18,15 +18,11 @@ struct FakeVehicleListView: View {
     private struct VehicleConfig {
         let model: String
         let fuelType: FuelType
-        let batteryPercentage: Double
         let fuelPercentage: Double
         let isLocked: Bool
         let climateDefrost: Bool
         let climateAir: Bool
         let temperature: Double
-        let isCharging: Bool
-        let isPluggedIn: Bool
-        let chargeSpeed: Double
         let odometer: Double
     }
 
@@ -61,7 +57,7 @@ struct FakeVehicleListView: View {
                         .expandedTapTarget()
                 }
                 .font(.caption)
-                .foregroundColor(.blue)
+                .foregroundStyle(DSColor.accent)
             }
         }
     }
@@ -122,15 +118,12 @@ struct FakeVehicleListView: View {
 
     private func createDefaultFakeVehicle(index: Int, accountId: UUID?) -> BBVehicle {
         let configs = [
-            VehicleConfig(model: "Hyundai IONIQ 5", fuelType: .electric, batteryPercentage: 92.0, fuelPercentage: 0.0,
-                          isLocked: true, climateDefrost: true, climateAir: true, temperature: 68.0,
-                          isCharging: true, isPluggedIn: true, chargeSpeed: 45.0, odometer: 8500.0),
-            VehicleConfig(model: "Hyundai Sonata", fuelType: .gas, batteryPercentage: 0.0, fuelPercentage: 75.0,
+            VehicleConfig(model: "Kia K5", fuelType: .gas, fuelPercentage: 78.0,
+                          isLocked: true, climateDefrost: false, climateAir: false, temperature: 70.0,
+                          odometer: 21500.0),
+            VehicleConfig(model: "Kia K5", fuelType: .gas, fuelPercentage: 75.0,
                           isLocked: false, climateDefrost: false, climateAir: false, temperature: 70.0,
-                          isCharging: false, isPluggedIn: false, chargeSpeed: 0.0, odometer: 32000.0),
-            VehicleConfig(model: "Kia EV6", fuelType: .electric, batteryPercentage: 88.0, fuelPercentage: 0.0,
-                          isLocked: false, climateDefrost: false, climateAir: true, temperature: 70.0,
-                          isCharging: false, isPluggedIn: true, chargeSpeed: 0.0, odometer: 12000.0)
+                          odometer: 32000.0),
         ]
 
         let configIndex = index % configs.count
@@ -177,22 +170,11 @@ struct FakeVehicleListView: View {
             temperature: Temperature(value: config.temperature, units: .fahrenheit),
         )
 
-        if config.fuelType.hasElectricCapability {
-            let evRange = Distance(length: config.batteryPercentage * 3.0, units: .miles)
-            bbVehicle.evStatus = VehicleStatus.EVStatus(
-                charging: config.isCharging,
-                chargeSpeed: config.chargeSpeed,
-                evRange: VehicleStatus.FuelRange(range: evRange, percentage: config.batteryPercentage),
-                plugType: config.isPluggedIn ? .acCharger : .unplugged,
-                chargeTime: .seconds(0)
-            )
-        } else {
             let gasRangeDistance = Distance(length: config.fuelPercentage * 4.0, units: .miles)
             bbVehicle.gasRange = VehicleStatus.FuelRange(
                 range: gasRangeDistance,
                 percentage: config.fuelPercentage,
             )
-        }
 
         bbVehicle.lastUpdated = Date()
         bbVehicle.syncDate = Date()
@@ -215,19 +197,11 @@ struct VehicleRow: View {
 
                 Spacer()
 
-                if vehicle.fuelType.hasElectricCapability {
-                    if let evStatus = vehicle.evStatus {
-                        Label("\(Int(evStatus.evRange.percentage))%", systemImage: "bolt.fill")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    }
-                } else {
                     if let gasRange = vehicle.gasRange {
                         Label("\(Int(gasRange.percentage))%", systemImage: "fuelpump.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
-                }
             }
         }
     }

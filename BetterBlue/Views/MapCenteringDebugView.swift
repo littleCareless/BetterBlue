@@ -74,7 +74,7 @@ struct MapCenteringDebugView: View {
                     fallbackOffset = 0.008
                     recenterThreshold = 0.0005
                 }
-                .foregroundColor(.blue)
+                .foregroundStyle(DSColor.accent)
 
                 Button("保守（偏移较小）") {
                     aggressiveMultiplier = 1.5
@@ -165,6 +165,7 @@ struct MapCenteringDebugView: View {
                     .foregroundColor(.secondary)
             }
         }
+        .dsGroupedPage()
         .navigationTitle("地图居中调试")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -195,7 +196,7 @@ struct ParameterExplanation: View {
 
                 Text("Recommended: \(recommended)")
                     .font(.caption)
-                    .foregroundColor(.blue)
+                    .foregroundStyle(DSColor.accent)
             }
         }
     }

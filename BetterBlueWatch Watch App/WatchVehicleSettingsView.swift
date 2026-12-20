@@ -153,7 +153,7 @@ struct WatchVehicleSettingsView: View {
         regId: "test",
         model: "Ioniq 5",
         accountId: UUID(),
-        fuelType: .electric,
+        fuelType: .gas,
         generation: 3,
         odometer: Distance(length: 25000, units: .miles),
         vehicleKey: nil,

@@ -32,8 +32,6 @@ struct BBDebugConfiguration: Codable {
     var shouldFailUnlock: Bool = false
     var shouldFailStartClimate: Bool = false
     var shouldFailStopClimate: Bool = false
-    var shouldFailStartCharge: Bool = false
-    var shouldFailStopCharge: Bool = false
 
     // Custom error messages
     var customCredentialErrorMessage: String = "Invalid credentials"
@@ -72,8 +70,6 @@ struct BBDebugConfiguration: Codable {
         shouldFailUnlock = try flag(.shouldFailUnlock)
         shouldFailStartClimate = try flag(.shouldFailStartClimate)
         shouldFailStopClimate = try flag(.shouldFailStopClimate)
-        shouldFailStartCharge = try flag(.shouldFailStartCharge)
-        shouldFailStopCharge = try flag(.shouldFailStopCharge)
 
         customCredentialErrorMessage = try container
             .decodeIfPresent(String.self, forKey: .customCredentialErrorMessage) ?? "Invalid credentials"
@@ -91,11 +87,9 @@ struct BBDebugConfiguration: Codable {
             shouldFailStartClimate
         case .stopClimate:
             shouldFailStopClimate
-        case .startCharge:
-            shouldFailStartCharge
-        case .stopCharge:
-            shouldFailStopCharge
-        case .setTargetSOC, .setChargingSchedule:
+        case .startCharge, .stopCharge, .setTargetSOC, .setChargingSchedule:
+            true
+        case .hornAndLights, .flashLights, .openWindows, .closeWindows, .unlockTrunk:
             false
         }
     }
@@ -169,61 +163,19 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
                     temperature: currentClimate.temperature,
                 )
             }
-        case .startCharge:
-            BBLogger.info(.fakeAPI, "FakeAPI: Starting charge for fake vehicle '\(bbVehicle.vin)'")
-            if let evStatus = bbVehicle.evStatus {
-                let batteryPercentage = evStatus.evRange.percentage
-                // Calculate reasonable charge time: assume 50 kW charging speed, ~1% per minute
-                let remainingPercentage = 100.0 - batteryPercentage
-                let chargeTimeMinutes = Int64(remainingPercentage * 1.5) // ~1.5 minutes per %
+        case .startCharge, .stopCharge, .setTargetSOC, .setChargingSchedule:
+            throw APIError.logError("燃油车型不支持该操作", apiName: "FakeAPI")
+        case .hornAndLights:
+            BBLogger.info(.fakeAPI, "FakeAPI: Horn+light for '\(bbVehicle.vin)'")
+        case .flashLights:
+            BBLogger.info(.fakeAPI, "FakeAPI: Flash lights for '\(bbVehicle.vin)'")
+        case .openWindows:
+            BBLogger.info(.fakeAPI, "FakeAPI: Open windows for '\(bbVehicle.vin)'")
+        case .closeWindows:
+            BBLogger.info(.fakeAPI, "FakeAPI: Close windows for '\(bbVehicle.vin)'")
+        case .unlockTrunk:
+            BBLogger.info(.fakeAPI, "FakeAPI: Unlock trunk for '\(bbVehicle.vin)'")
 
-                bbVehicle.evStatus = VehicleStatus.EVStatus(
-                    charging: true,
-                    chargeSpeed: 50.0,
-                    evRange: evStatus.evRange,
-                    plugType: evStatus.plugType != .unplugged ? evStatus.plugType : .acCharger,
-                    chargeTime: .seconds(chargeTimeMinutes * 60),
-                    targetSocAC: evStatus.targetSocAC,
-                    targetSocDC: evStatus.targetSocDC,
-                    chargingSchedule: evStatus.chargingSchedule
-                )
-            }
-        case .stopCharge:
-            BBLogger.info(.fakeAPI, "FakeAPI: Stopping charge for fake vehicle '\(bbVehicle.vin)'")
-            if let evStatus = bbVehicle.evStatus {
-                bbVehicle.evStatus = VehicleStatus.EVStatus(
-                    charging: false,
-                    chargeSpeed: 0.0,
-                    evRange: evStatus.evRange,
-                    plugType: evStatus.plugType,
-                    chargeTime: .seconds(0),
-                    targetSocAC: evStatus.targetSocAC,
-                    targetSocDC: evStatus.targetSocDC,
-                    chargingSchedule: evStatus.chargingSchedule
-                )
-            }
-        case let .setTargetSOC(acLevel, dcLevel):
-            BBLogger.info(.fakeAPI, "FakeAPI: Setting target SOC for fake vehicle '\(bbVehicle.vin)' - AC: \(acLevel)%, DC: \(dcLevel)%")
-            if let evStatus = bbVehicle.evStatus {
-                bbVehicle.evStatus = VehicleStatus.EVStatus(
-                    charging: evStatus.charging,
-                    chargeSpeed: evStatus.chargeSpeed,
-                    evRange: evStatus.evRange,
-                    plugType: evStatus.plugType,
-                    chargeTime: evStatus.chargeTime,
-                    targetSocAC: Double(acLevel),
-                    targetSocDC: Double(dcLevel),
-                    chargingSchedule: evStatus.chargingSchedule
-                )
-            }
-        case let .setChargingSchedule(window):
-            BBLogger.info(.fakeAPI, "FakeAPI: Setting off-peak hours for fake vehicle '\(bbVehicle.vin)'")
-            if var evStatus = bbVehicle.evStatus {
-                var schedule = evStatus.chargingSchedule ?? Self.defaultFakeSchedule
-                schedule.offPeakWindow = window
-                evStatus.chargingSchedule = schedule
-                bbVehicle.evStatus = evStatus
-            }
         }
 
         bbVehicle.lastUpdated = Date()
@@ -370,37 +322,11 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
         return try? modelContext.fetch(descriptor).first
     }
 
-    /// The schedule a fake EV starts with: off-peak 11 PM–7 AM, prioritized.
-    static let defaultFakeSchedule = ChargingSchedule(
-        offPeakWindow: .init(start: TimeOfDay(hour: 23, minute: 0), end: TimeOfDay(hour: 7, minute: 0)),
-        offPeakPreference: .prioritize
-    )
-
-    /// A fake EV's status as a real one would report it: with a schedule,
-    /// and waiting for it when plugged in, idle, and outside the window.
-    private func fakeEVStatus(from evStatus: VehicleStatus.EVStatus?, now: Date = Date()) -> VehicleStatus.EVStatus? {
-        guard var evStatus else { return nil }
-        let schedule = evStatus.chargingSchedule ?? Self.defaultFakeSchedule
-        evStatus.chargingSchedule = schedule
-        let waiting: Bool = {
-            guard evStatus.pluggedIn, !evStatus.charging, schedule.offPeakEnabled else { return false }
-            let window = schedule.offPeakWindow
-            let minute = Calendar.current.component(.hour, from: now) * 60 + Calendar.current.component(.minute, from: now)
-            let start = window.start.minutesSinceMidnight, end = window.end.minutesSinceMidnight
-            let insideWindow = start <= end ? (start..<end).contains(minute) : (minute >= start || minute < end)
-            return !insideWindow
-        }()
-        evStatus.waitingForScheduledCharge = waiting
-        evStatus.estimatedChargeStart = waiting ? schedule.nextOffPeakStart(onOrAfter: now) : nil
-        evStatus.estimatedChargeEnd = nil
-        return evStatus
-    }
-
     private func createVehicleStatus(from bbVehicle: BBVehicle) -> VehicleStatus {
         var status = VehicleStatus(
             vin: bbVehicle.vin,
             gasRange: bbVehicle.gasRange,
-            evStatus: fakeEVStatus(from: bbVehicle.evStatus),
+            evStatus: nil,
             location: bbVehicle.location ?? VehicleStatus.Location(latitude: 0, longitude: 0),
             lockStatus: bbVehicle.lockStatus ?? .unknown,
             climateStatus: bbVehicle.climateStatus ?? VehicleStatus.ClimateStatus(

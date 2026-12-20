@@ -25,7 +25,7 @@ struct ClimateSettingsToggles: View {
 
     var body: some View {
         if bbVehicle.generation < 3 {
-            Toggle("座椅加热控制", isOn: Binding(
+            Toggle("显示座椅加热与通风", systemImage: "carseat.left", isOn: Binding(
                 get: { bbVehicle.enableSeatHeatControls },
                 set: { newValue in
                     bbVehicle.enableSeatHeatControls = newValue
@@ -34,7 +34,7 @@ struct ClimateSettingsToggles: View {
             ))
         }
 
-        Toggle("显示空调时长", isOn: Binding(
+        Toggle("显示空调运行时长", systemImage: "timer", isOn: Binding(
             get: { bbVehicle.showClimateDuration },
             set: { newValue in
                 bbVehicle.showClimateDurationOverride = newValue
@@ -56,7 +56,7 @@ struct ClimateSettingsInfoButton: View {
             showingInfo = true
         } label: {
             Image(systemName: "info.circle")
-                .foregroundColor(.blue)
+                .foregroundStyle(DSColor.accent)
                 .expandedTapTarget()
         }
         .buttonStyle(.plain)
@@ -78,24 +78,20 @@ struct ClimateSettingsInfoSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     SettingDescription(
-                        title: "Seat Heat Controls",
-                        text: "Seat heating and cooling controls are available " +
-                            "for newer vehicles (generation 3+). " +
-                            "If the MyHyundai / Kia Connect app supports enabling seat " +
-                            "heat / cooling, BetterBlue should be able to set it as well."
+                        title: "座椅加热与通风",
+                        text: "在空调设置中显示座椅控制项。可调座位和档位取决于车辆配置。"
                     )
 
                     SettingDescription(
-                        title: "Show Climate Duration",
-                        text: "Newer vehicles (generation 3+) support setting a duration " +
-                            "for climate control. If the MyHyundai / Kia Connect app " +
-                            "supports setting a climate duration, BetterBlue should be " +
-                            "able to set it as well."
+                        title: "空调运行时长",
+                        text: "开启后，可在空调预设中选择运行时间。实际运行时长以车辆支持的范围为准。"
                     )
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .dsSafeScrollEdges()
+            .background(DSPageBackdrop())
             .navigationTitle("空调设定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -119,7 +115,7 @@ struct ClimateSettingsConfigSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DSForm {
                 Section {
                     ClimateSettingsToggles(bbVehicle: bbVehicle)
                 } header: {

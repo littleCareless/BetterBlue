@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于在远程控车、修改预约、发送车辆设定及更改验证开关前确认你的身份。</string>
+	<key>BBWidgetKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(BB_APP_GROUP).widget</string>
 	<key>BBAppGroupIdentifier</key>
 	<string>$(BB_APP_GROUP)</string>
 	<key>BBICloudContainerIdentifier</key>
@@ -12,6 +16,70 @@
 		<string>waze</string>
 		<string>comgooglemaps</string>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSPinnedDomains</key>
+		<dict>
+			<key>prd.cn-ccapi.kia.com</key>
+			<dict>
+				<key>NSPinnedCAIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>KqkYYX5LYAYP7XGemqzbtPPIA8x7BS/BbOIcAXf3j2k=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>nccw.hyundaibluelink.com.cn</key>
+			<dict>
+				<key>NSPinnedCAIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>RkhWTcfJAQN/YxOR12VkPo+PhmIoSfWd/JVkg44einY=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>oaas-k.hmgmobility.com.cn</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>mB+rnIEgycxtDCaE/JiGIQzYABDarCryvWqaOCpQqfU=</string>
+					</dict>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>9pnSPhX6SFacGYtzQKIsITkMXXK9Uxtyw0S6ZqaYS4w=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>uars-k.hmgmobility.com.cn</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>mB+rnIEgycxtDCaE/JiGIQzYABDarCryvWqaOCpQqfU=</string>
+					</dict>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>9pnSPhX6SFacGYtzQKIsITkMXXK9Uxtyw0S6ZqaYS4w=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>api-ccs-map-stg.apolloxcloud.com</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>3wfncmoZ2Zuf/EQc3Zs+09z0Zm6AiTUM/JtHSgV5KHU=</string>
+					</dict>
+				</array>
+			</dict>
+		</dict>
+	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -24,10 +92,45 @@
 				<string>betterblue</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.markschmidt.BetterBlue.cn.kia</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kd923042601.open.gokuaidian.com</string>
+				<string>kd923042601.open.fleetingpower.com</string>
+				<string>kd923042601.open.hyundai.jiayudata.com</string>
+				<string>ccspsharek</string>
+				<string>kia-china</string>
+				<string>wxb158bd581363c75f</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.markschmidt.BetterBlue.cn.hyundai</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kd923042603.open.gokuaidian.com</string>
+				<string>kd923042603.open.fleetingpower.com</string>
+				<string>kd923042603.open.hyundai.jiayudata.com</string>
+				<string>breload</string>
+				<string>ccspshareh</string>
+				<string>blink-china</string>
+			</array>
+		</dict>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).reservation-receipt</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>fetch</string>
 	</array>
 </dict>
 </plist>

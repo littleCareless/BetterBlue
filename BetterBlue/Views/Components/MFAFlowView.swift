@@ -211,7 +211,7 @@ struct MFAMethodPickerView: View {
     @Bindable var state: MFAFlowState
 
     var body: some View {
-        Form {
+        DSForm {
             Section {
                 Text("Your Kia account requires verification. Select where to send the code.")
                     .font(.caption)
@@ -245,7 +245,7 @@ struct MFAMethodPickerView: View {
                     } label: {
                         HStack {
                             Image(systemName: "envelope.fill")
-                                .foregroundColor(.blue)
+                                .foregroundStyle(DSColor.accent)
                             VStack(alignment: .leading) {
                                 Text("邮箱")
                                     .foregroundColor(.primary)
@@ -285,7 +285,7 @@ struct MFAVerificationView: View {
     @FocusState private var codeFieldFocused: Bool
 
     var body: some View {
-        Form {
+        DSForm {
             Section {
                 Text("Please enter the verification code sent via \(state.deliveryDescription).")
                     .font(.caption)

@@ -42,7 +42,7 @@ struct HTTPLogFilterSheet: View {
 
     var body: some View {
         NavigationView {
-            List {
+            DSList {
                 Section {
                     ForEach(HTTPRequestType.allCases, id: \.self) { requestType in
                         Button {
@@ -78,7 +78,7 @@ struct HTTPLogFilterSheet: View {
                                 .expandedTapTarget()
                         }
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(DSColor.accent)
                         Button {
                             selectedRequestTypes = []
                         } label: {
@@ -86,7 +86,7 @@ struct HTTPLogFilterSheet: View {
                                 .expandedTapTarget()
                         }
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(DSColor.accent)
                     }
                 }
 
@@ -125,7 +125,7 @@ struct HTTPLogFilterSheet: View {
                                 .expandedTapTarget()
                         }
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(DSColor.accent)
                         Button {
                             selectedDeviceTypes = []
                         } label: {
@@ -133,7 +133,7 @@ struct HTTPLogFilterSheet: View {
                                 .expandedTapTarget()
                         }
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(DSColor.accent)
                     }
                 }
 
@@ -179,7 +179,7 @@ struct HTTPLogFilterSheet: View {
                                     .expandedTapTarget()
                             }
                             .font(.caption)
-                            .foregroundColor(.blue)
+                            .foregroundStyle(DSColor.accent)
                             Button {
                                 selectedAccountIds = []
                             } label: {
@@ -187,7 +187,7 @@ struct HTTPLogFilterSheet: View {
                                     .expandedTapTarget()
                             }
                             .font(.caption)
-                            .foregroundColor(.blue)
+                            .foregroundStyle(DSColor.accent)
                         }
                     }
                 }

@@ -80,3 +80,27 @@ UserDefaults.plist
 # Local device build output / screenshots
 build-device/
 shots/
+
+# Unity Editor caches and reproducible vehicle build outputs
+.unity-build/
+!UnityVehicle/Packages/
+UnityVehicle/Library/
+UnityVehicle/Logs/
+UnityVehicle/Temp/
+UnityVehicle/UserSettings/
+UnityVehicle/Obj/
+UnityVehicle/Assets/Generated/
+UnityVehicle/Assets/Generated.meta
+
+# Local Xcode verification output
+/build-check/
+
+# Local Unity export, licensed inputs and Python caches
+/UnityVehicle/Runtime/
+/BetterBlue/Resources/vehicle-model.glb
+/BetterBlue/Resources/vehicle-*.ktx
+/BetterBlue/Resources/kia_splash*
+/BetterBlue/Assets.xcassets/car_*.imageset/
+/BetterBlue/Assets.xcassets/dl3c_ABP.imageset/
+/Widget/Assets.xcassets/WidgetK5.imageset/
+__pycache__/

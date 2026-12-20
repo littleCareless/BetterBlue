@@ -2,11 +2,77 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSPinnedDomains</key>
+		<dict>
+			<key>prd.cn-ccapi.kia.com</key>
+			<dict>
+				<key>NSPinnedCAIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>KqkYYX5LYAYP7XGemqzbtPPIA8x7BS/BbOIcAXf3j2k=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>nccw.hyundaibluelink.com.cn</key>
+			<dict>
+				<key>NSPinnedCAIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>RkhWTcfJAQN/YxOR12VkPo+PhmIoSfWd/JVkg44einY=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>oaas-k.hmgmobility.com.cn</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>mB+rnIEgycxtDCaE/JiGIQzYABDarCryvWqaOCpQqfU=</string>
+					</dict>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>9pnSPhX6SFacGYtzQKIsITkMXXK9Uxtyw0S6ZqaYS4w=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>uars-k.hmgmobility.com.cn</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>mB+rnIEgycxtDCaE/JiGIQzYABDarCryvWqaOCpQqfU=</string>
+					</dict>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>9pnSPhX6SFacGYtzQKIsITkMXXK9Uxtyw0S6ZqaYS4w=</string>
+					</dict>
+				</array>
+			</dict>
+			<key>api-ccs-map-stg.apolloxcloud.com</key>
+			<dict>
+				<key>NSPinnedLeafIdentities</key>
+				<array>
+					<dict>
+						<key>SPKI-SHA256-BASE64</key>
+						<string>3wfncmoZ2Zuf/EQc3Zs+09z0Zm6AiTUM/JtHSgV5KHU=</string>
+					</dict>
+				</array>
+			</dict>
+		</dict>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>BBWidgetKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(BB_APP_GROUP).widget</string>
 	<key>BBAppGroupIdentifier</key>
 	<string>$(BB_APP_GROUP)</string>
 	<key>BBICloudContainerIdentifier</key>

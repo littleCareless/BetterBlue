@@ -28,6 +28,7 @@ class HTTPLogSinkManager {
     func configure(with container: ModelContainer, deviceType: DeviceType) {
         modelContainer = container
         self.deviceType = deviceType
+        DirectHTTPLog.sink = createLogSink()
     }
 
     /// Adopts `container` when nothing has configured this process yet.
@@ -50,50 +51,26 @@ class HTTPLogSinkManager {
         guard let modelContainer else { return nil }
 
         return { httpLog in
-            // Use detached task to prevent crashes if widget is killed
-            Task.detached {
-                let debugModeEnabled = await AppSettings.shared.debugModeEnabled
-                guard debugModeEnabled else { return }
-
+            Self.writer.async {
                 do {
-                    // Create a background context to avoid blocking the main thread
                     let context = ModelContext(modelContainer)
-                    let bbHttpLog = BBHTTPLog(log: httpLog, deviceType: deviceType)
-                    context.insert(bbHttpLog)
-
+                    context.insert(BBHTTPLog(log: httpLog, deviceType: deviceType))
                     try context.save()
-
-                    // Only clean up for non-widget contexts to avoid extended processing
-                    if deviceType != .widget && deviceType != .liveActivity {
-                        try await self.cleanupOldLogs(context: context)
+                    var oldest = FetchDescriptor<BBHTTPLog>(sortBy: [SortDescriptor(\BBHTTPLog.log.timestamp)])
+                    let excess = try context.fetchCount(oldest) - 1000
+                    if excess > 0 {
+                        oldest.fetchLimit = excess
+                        for entry in try context.fetch(oldest) { context.delete(entry) }
+                        try context.save()
                     }
                 } catch {
-                    // Silently fail for widgets to prevent crashes
-                    BBLogger.error(.app, "HTTPLog: Failed to save HTTP log: \(error)")
+                    BBLogger.error(.app, "HTTP log persistence failed: \(error)")
                 }
             }
         }
     }
 
-    private func cleanupOldLogs(context: ModelContext) async throws {
-        let logCountDescriptor = FetchDescriptor<BBHTTPLog>()
-        let allLogs = try context.fetch(logCountDescriptor)
-
-        let maxLogs = 100
-        let deleteThreshold = 50
-        if allLogs.count > maxLogs {
-            // Sort logs by timestamp (oldest first) and delete oldest 50
-            let sortedLogs = allLogs.sorted { $0.log.timestamp < $1.log.timestamp }
-            let logsToDelete = sortedLogs.prefix(deleteThreshold)
-
-            for logToDelete in logsToDelete {
-                context.delete(logToDelete)
-            }
-
-            try context.save()
-            BBLogger.info(.app, "HTTPLog: Cleaned up \(logsToDelete.count) old logs (now have \(allLogs.count - deleteThreshold) logs)")
-        }
-    }
+    nonisolated private static let writer = DispatchQueue(label: "BetterBlue.HTTPLogs", qos: .utility)
 
     static func detectMainAppDeviceType() -> DeviceType {
         #if os(macOS)

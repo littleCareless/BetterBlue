@@ -86,16 +86,11 @@ struct VehicleHeroCard: View {
 
     // MARK: - Art
 
-    /// 侧视车模：有真实车辆时是实时 3D 场景，否则是 SF Symbol 剪影。
+    /// 侧视车模：有真实车辆时显示车辆图片，否则是 SF Symbol 剪影。
     @ViewBuilder
     private var sideView: some View {
         if let vehicle {
-            VehicleSceneView(
-                vehicle: vehicle,
-                allowsOrbit: false,
-                showsFloor: false,
-                paintColor: UIColor(primaryColor)
-            )
+            VehicleThumbnail(vehicle: vehicle)
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(false)
         } else {

@@ -2,7 +2,7 @@
 //  AutoCareView.swift
 //  车辆诊断（Vehicle Diagnostics）—— 仅诊断能力，与驾驶洞察分离
 //
-//  数据源：GET /api/v2/spa/vehicles/{id}/status → resMsg.status.dtcAutocare（17 项）
+//  数据源：中国区起亚车辆关怀诊断；其他车辆使用状态响应中的 DTC 信息。
 //  三态：加载中 / 不可用（含原因）/ 已获取（正常 或 异常）
 //
 
@@ -15,18 +15,21 @@ struct AutoCareView: View {
     @Environment(\.modelContext) private var modelContext
 
     private enum DiagState {
+        case localOnly
         case loading
         case unavailable(String)
         case loaded([DtcItem])
     }
 
-    struct DtcItem: Identifiable {
+    struct DtcItem: Identifiable, Codable {
         let id: String
         let name: String
-        let value: Int
+        let value: Int?
     }
 
-    @State private var state: DiagState = .loading
+    @State private var lastDiagnosis: Date?
+    @State private var diagnosisError: String?
+    @State private var state: DiagState = .localOnly
 
     /// DTC 字段 → 中文系统名（0 = 正常）
     private let dtcMap: [(key: String, name: String)] = [
@@ -55,11 +58,25 @@ struct AutoCareView: View {
     }
 
     private var allNormal: Bool {
-        items.allSatisfy { $0.value == 0 }
+        !items.isEmpty && items.allSatisfy { $0.value == 0 }
     }
 
     var body: some View {
         DSPage {
+            if vehicle.isChinaKia {
+                if let faults = vehicle.cabinStatus?.kiaFaults, !faults.isEmpty {
+                    DSCardSection(title: "最近车况上报的故障") {
+                        ForEach(faults) { fault in
+                            Label(fault.title, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(DSColor.warning)
+                        }
+                    }
+                }
+                KiaPageReadings(vehicle, .diagnosis)
+                NavigationLink("月度故障排查") { ChinaServiceView(vehicle: vehicle, service: .monthly) }
+            }
+            if let lastDiagnosis { Text("上次诊断查询 · " + ChinaDisplayTime.record(lastDiagnosis)).font(.caption).foregroundStyle(.secondary) }
+            if let diagnosisError { Text(diagnosisError).foregroundStyle(.secondary) }
             statusCard
 
             if case .loaded = state, !items.isEmpty {
@@ -70,7 +87,7 @@ struct AutoCareView: View {
                                 title: item.name,
                                 showsSeparator: index < items.count - 1
                             ) {
-                                Text(item.value == 0 ? "正常" : "异常(\(item.value))")
+                                Text(item.value.map { $0 == 0 ? "正常" : "异常" } ?? "未知")
                                     .dsText(
                                         DSTypography.numeric,
                                         color: item.value == 0 ? DSColor.textSecondary : DSColor.danger
@@ -81,7 +98,7 @@ struct AutoCareView: View {
                 }
 
                 DSCard(variant: .inset) {
-                    Text("诊断与驾驶评分为两项独立能力：诊断来自车辆 DTC 实时数据；驾驶评分由官方云端服务计算，当前接口不可用。")
+                    Text("诊断显示车机最近上报的系统状态。")
                         .dsText(DSTypography.caption, color: DSColor.textTertiary)
                 }
             }
@@ -112,7 +129,19 @@ struct AutoCareView: View {
         .navigationTitle("车辆诊断")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
+        .onAppear {
+            guard case .localOnly = state,
+                  let saved = vehicle.offlinePages.load("diagnosis", as: [DtcItem].self),
+                  !saved.value.isEmpty else { return }
+            state = .loaded(saved.value)
+            lastDiagnosis = saved.date
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("刷新诊断", systemImage: "arrow.clockwise") { Task { await load() } }
+                    .disabled(refreshing)
+            }
+        }
     }
 
     // MARK: - Sections
@@ -120,6 +149,11 @@ struct AutoCareView: View {
     @ViewBuilder
     private var statusCard: some View {
         switch state {
+        case .localOnly:
+            DSCardSection(title: "车辆关怀诊断") {
+                Label("暂无本地诊断报告，点右上角刷新获取。", systemImage: "stethoscope")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
         case .loading:
             DSLoadingView(label: "正在读取车辆诊断…")
         case .unavailable(let reason):
@@ -135,9 +169,11 @@ struct AutoCareView: View {
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(allNormal ? DSColor.success : DSColor.warning)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(allNormal ? "诊断结果正常" : "发现异常")
+                        Text(allNormal ? "上次诊断项目正常" : (items.contains { ($0.value ?? 0) != 0 } ? "发现异常" : "部分系统状态未知"))
                             .dsText(DSTypography.headline)
-                        Text(allNormal ? "系统无异常" : "请到服务中心检查")
+                        let normal = items.filter { $0.value == 0 }.count
+                        let unknown = items.filter { $0.value == nil }.count
+                        Text("正常 \(normal) · 异常 \(items.count - normal - unknown) · 未知 \(unknown)")
                             .dsText(DSTypography.caption, color: DSColor.textSecondary)
                     }
                     Spacer()
@@ -148,10 +184,45 @@ struct AutoCareView: View {
 
     // MARK: - Load
 
+    @State private var refreshing = false
+
     private func load() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer {
+            refreshing = false
+            if case .loading = state { state = .localOnly }
+        }
         if case .loaded = state {} else { state = .loading }
         guard let account = vehicle.account else {
             state = .unavailable("账号未就绪")
+            return
+        }
+        if account.brandEnum == .kia, account.regionEnum == .china {
+            do {
+                let systems = try await account.nccwDiagnosis(vin: vehicle.vin)
+                let labels = ["a/t": "自动变速器", "tpms": "胎压监测", "abs/esc": "防抱死制动 / 电子稳定系统",
+                              "eps": "电动助力转向", "engine": "发动机", "epb": "电子手刹",
+                              "airbag": "安全气囊", "scc": "智能巡航", "ldws": "车道偏离预警"]
+                let items = systems.enumerated().map { index, system in
+                    DtcItem(id: String(index), name: labels[system.name.lowercased()] ?? system.name,
+                            value: system.stable.map { $0 ? 0 : 1 })
+                }
+                guard !items.isEmpty else {
+                    if lastDiagnosis != nil { diagnosisError = "未返回新结果，显示上次诊断。" }
+                    else { state = .unavailable("本车暂无已上报的诊断结果") }
+                    return
+                }
+                state = .loaded(items)
+                diagnosisError = nil
+                lastDiagnosis = .now
+                vehicle.offlinePages.save(items, as: "diagnosis")
+            } catch is CancellationError {
+                return
+            } catch {
+                if lastDiagnosis != nil { diagnosisError = "更新失败，显示上次诊断。" }
+                else { state = .unavailable(error.localizedDescription) }
+            }
             return
         }
         guard let raw = await account.fetchChinaRawStatus(vin: vehicle.vin, modelContext: modelContext) else {
