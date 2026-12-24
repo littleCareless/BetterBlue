@@ -1427,7 +1427,8 @@ extension BBAccount {
         command: VehicleCommand,
         modelContext: ModelContext,
         climatePresetName: String? = nil,
-        climatePresetIcon: String? = nil
+        climatePresetIcon: String? = nil,
+        onReceipt: (@MainActor (String) -> Void)? = nil
     ) async throws -> VehicleCommandOutcome {
         guard bbVehicle.isLive, bbVehicle.account === self else { throw CancellationError() }
         let registration = bbVehicle.regId
@@ -1496,8 +1497,14 @@ extension BBAccount {
                     try await api.sendCommandWithOutcome(for: target, command: command, authToken: authToken)
                 }
                 if bbVehicle.isChinaKia, let china = chinaAPI {
-                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
-                                 target: target, client: china, token: authToken, engine: isClimate)
+                    // A caller that journals the command (Watch) owns
+                    // receipt tracking; don't poll the same receipt twice.
+                    if let onReceipt {
+                        if !submission.id.isEmpty { onReceipt(submission.id) }
+                    } else {
+                        trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                     target: target, client: china, token: authToken, engine: isClimate)
+                    }
                     return outcome
                 }
             } catch let error as APIError where !isClimate && allowAuthRetry && shouldRetryCommand(after: error) {
@@ -1513,8 +1520,12 @@ extension BBAccount {
                     try await api.sendCommandWithOutcome(for: target, command: command, authToken: fresh)
                 }
                 if bbVehicle.isChinaKia, let china = chinaAPI {
-                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
-                                 target: target, client: china, token: fresh, engine: isClimate)
+                    if let onReceipt {
+                        if !submission.id.isEmpty { onReceipt(submission.id) }
+                    } else {
+                        trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                     target: target, client: china, token: fresh, engine: isClimate)
+                    }
                     return outcome
                 }
             }
@@ -1563,16 +1574,32 @@ extension BBAccount {
         trackCommand(receipt, title: "近光灯及鸣笛", car: vehicle, target: target, client: api, token: token)
     }
 
+    /// Single read of an existing China command receipt. Never
+    /// re-sends the command; used to resolve a journaled Watch
+    /// command after the Watch app was killed mid-flight.
     @MainActor
-    @discardableResult
-    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .lock, modelContext: modelContext)
+    func pollChinaCommandReceipt(
+        _ receipt: String,
+        vehicle: BBVehicle,
+        modelContext: ModelContext
+    ) async throws -> KiaChinaAPIClient.ActionStatus {
+        let (api, token, target) = try await chinaVehicleSession(vin: vehicle.vin, modelContext: modelContext)
+        guard target.regId == vehicle.regId else { throw APIError(message: "请重新选择车辆") }
+        return try await api.pollActionStatus(msgId: receipt, vehicle: target, authToken: token)
     }
 
     @MainActor
     @discardableResult
-    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .unlock, modelContext: modelContext)
+    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext,
+                     onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .lock, modelContext: modelContext, onReceipt: onReceipt)
+    }
+
+    @MainActor
+    @discardableResult
+    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext,
+                       onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .unlock, modelContext: modelContext, onReceipt: onReceipt)
     }
 
     // MARK: - 中国区独有控车
@@ -1614,7 +1641,8 @@ extension BBAccount {
         options: ClimateOptions? = nil,
         modelContext: ModelContext,
         presetName: String? = nil,
-        presetIcon: String? = nil
+        presetIcon: String? = nil,
+        onReceipt: (@MainActor (String) -> Void)? = nil
     ) async throws -> VehicleCommandOutcome {
         var resolvedPresetName = presetName
         var resolvedPresetIcon = presetIcon
@@ -1642,14 +1670,16 @@ extension BBAccount {
             command: .startClimate(climateOptions),
             modelContext: modelContext,
             climatePresetName: resolvedPresetName,
-            climatePresetIcon: resolvedPresetIcon
+            climatePresetIcon: resolvedPresetIcon,
+            onReceipt: onReceipt
         )
     }
 
     @MainActor
     @discardableResult
-    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .stopClimate, modelContext: modelContext)
+    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext,
+                     onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .stopClimate, modelContext: modelContext, onReceipt: onReceipt)
     }
 }
 
