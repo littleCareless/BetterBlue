@@ -27,8 +27,27 @@ enum RemoteControlAuth {
         return UserDefaults(suiteName: group)
     }
 
+    /// Tri-state preference: unset means enabled (the default), an
+    /// explicitly stored false is the only opt-out. Users who turned
+    /// verification off before this default existed keep it off.
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
+
     static func publishPreference(_ enabled: Bool) {
         sharedDefaults?.set(enabled, forKey: key)
+    }
+
+    /// Mirror the tri-state into the app group without materialising a
+    /// default: an unset preference must stay unset in the shared
+    /// defaults, because extensions read "not explicitly false" as
+    /// enabled and refuse to send without the phone's auth UI.
+    static func publishCurrentPreference() {
+        if let stored = UserDefaults.standard.object(forKey: key) as? Bool {
+            sharedDefaults?.set(stored, forKey: key)
+        } else {
+            sharedDefaults?.removeObject(forKey: key)
+        }
     }
 
     static func authenticate(reason: String) async throws {
@@ -40,14 +59,16 @@ enum RemoteControlAuth {
             context.invalidate()
             evaluating = false
         }
-        context.localizedFallbackTitle = ""
+        // Device-owner authentication, not biometrics-only: a failed
+        // or locked-out Face/Touch ID falls back to the device
+        // passcode instead of making remote control impossible.
         context.touchIDAuthenticationAllowableReuseDuration = 0
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            throw Failure(error?.localizedDescription ?? "请在系统设置中启用面容 ID 或触控 ID。")
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            throw Failure("请先为手机设置锁屏密码，再使用控车验证。")
         }
         do {
-            let verified = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+            let verified = try await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                             localizedReason: reason)
             try Task.checkCancellation()
             guard verified else { throw Failure("身份验证未通过。") }
@@ -76,7 +97,7 @@ enum RemoteControlAuth {
             }
             return
         }
-        guard UserDefaults.standard.bool(forKey: key) else { return }
+        guard isEnabled else { return }
         try await authenticate(reason: "确认身份以" + action)
         #endif
     }

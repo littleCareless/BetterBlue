@@ -12,7 +12,7 @@ import SwiftUI
 struct AccountSecurityView: View {
     let account: BBAccount
 
-    @AppStorage(RemoteControlAuth.key) private var biometricEnabled = false
+    @AppStorage(RemoteControlAuth.key) private var biometricEnabled = true
 
     @State private var verifyingIdentity = false
     @State private var biometricError: String?
@@ -25,7 +25,7 @@ struct AccountSecurityView: View {
         case .faceID: return ("面容 ID 验证", "faceid")
         case .touchID: return ("触控 ID 验证", "touchid")
         case .opticID: return ("虹膜 ID 验证", "eye")
-        default: return ("生物识别", "person.crop.circle")
+        default: return ("设备密码验证", "lock")
         }
     }
 
@@ -66,7 +66,7 @@ struct AccountSecurityView: View {
                 Text("安全验证")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("开启后，本机每次远程控车、修改发动机预约或向车辆发送设定前，都需要验证身份。查看和刷新车况不受影响。")
+                    Text("默认开启。本机每次远程控车、修改发动机预约或向车辆发送设定前，都需要验证身份；面容或触控 ID 不可用时可使用设备密码。查看和刷新车况不受影响。")
                     if let biometricError {
                         Text(biometricError)
                             .foregroundStyle(.red)

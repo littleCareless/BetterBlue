@@ -428,6 +428,7 @@ struct LockVehicleControlIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "Lock Vehicle"
     static let description = IntentDescription("Lock your vehicle")
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(
         title: "Vehicle",
@@ -488,6 +489,7 @@ struct UnlockVehicleControlIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "Unlock Vehicle"
     static let description = IntentDescription("Unlock your vehicle")
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(
         title: "Vehicle",
@@ -545,6 +547,7 @@ struct StartClimateControlIntent: ControlConfigurationIntent, LiveActivityIntent
     static let title: LocalizedStringResource = "启动智能场景"
     static let description = IntentDescription("Start climate control for your vehicle")
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "智能场景", description: "远程启动时使用的空调设置")
     var preset: ClimatePresetEntity?
@@ -609,6 +612,7 @@ struct StopClimateControlIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "Stop Climate Control"
     static let description = IntentDescription("Stop climate control for your vehicle")
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(
         title: "Vehicle",
@@ -672,6 +676,7 @@ struct RequestSurroundViewCaptureIntent: AppIntent {
         "Ask your vehicle to take a fresh set of surround view photos, ready in a minute or two."
     )
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Vehicle", description: "The vehicle to photograph")
     var vehicle: VehicleEntity
@@ -730,6 +735,7 @@ struct RequestSurroundViewControlIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "Request Surround View"
     static let description = IntentDescription("Ask your vehicle to take a fresh set of surround view photos")
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Vehicle", description: "Select the vehicle to photograph")
     var vehicle: VehicleEntity?
@@ -821,6 +827,7 @@ struct GetSurroundViewImageIntent: AppIntent {
         "Get the most recent surround view image your vehicle uploaded, without taking a new one."
     )
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Vehicle", description: "The vehicle to read images from")
     var vehicle: VehicleEntity
@@ -920,6 +927,7 @@ struct GetDirectionsToVehicleIntent: AppIntent {
         "Open directions to your vehicle's last known location in the maps app of your choice."
     )
     static let openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Vehicle", description: "The vehicle to navigate to")
     var vehicle: VehicleEntity

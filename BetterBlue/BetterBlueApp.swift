@@ -60,7 +60,7 @@ struct BetterBlueApp: App {
     let containerResult: ContainerResult = {
         // Configure BetterBlueKit to use OSLog via AppLogger
         BBLogger.sink = OSLogSink.shared
-        RemoteControlAuth.publishPreference(UserDefaults.standard.bool(forKey: RemoteControlAuth.key))
+        RemoteControlAuth.publishCurrentPreference()
 
         // Spin up the CloudKit sync monitor BEFORE creating the
         // container so we catch the initial `setup` event(s) that
