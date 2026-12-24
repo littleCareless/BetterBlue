@@ -23,7 +23,16 @@ for name, write in [
 gate = source.split("@MainActor\nenum RemoteControlAuth", 1)[1].split("\nprivate extension VehicleCommand", 1)[0]
 gate = gate.replace("#if os(iOS)", "").replace("#endif", "")
 gate = gate.replace("Bundle.main.bundleURL.pathExtension", "Fixture.extensionName")
-gate = gate.replace("UserDefaults.standard.bool(forKey: key)", "Fixture.enabled")
+gate = gate.replace("guard isEnabled else { return }", "guard Fixture.enabled else { return }")
+# Tri-state default: unset means enabled, explicit false is the only opt-out,
+# and launch must not materialise the default into the shared defaults.
+assert "UserDefaults.standard.object(forKey: key) as? Bool ?? true" in source
+assert "static func publishCurrentPreference()" in source
+app = Path("BetterBlue/BetterBlueApp.swift").read_text()
+assert "RemoteControlAuth.publishCurrentPreference()" in app
+security = Path("BetterBlue/Views/UserCenter/AccountSecurityView.swift").read_text()
+assert "@AppStorage(RemoteControlAuth.key) private var biometricEnabled = true" in security
+assert ".deviceOwnerAuthentication," in source and "deviceOwnerAuthenticationWithBiometrics" not in gate
 gate = gate[:gate.index("    private static var sharedDefaults")] + gate[gate.index("    static func authenticate"):]
 gate = gate.replace("sharedDefaults?.object(forKey: key) as? Bool", "Fixture.shared")
 Path(sys.argv[1]).write_text("""import Foundation
@@ -41,7 +50,7 @@ enum LAError: Error {
     var code: LAError { self }
 }
 @MainActor final class LAContext {
-    enum Policy { case deviceOwnerAuthenticationWithBiometrics }
+    enum Policy { case deviceOwnerAuthentication }
     var localizedFallbackTitle = ""
     var touchIDAuthenticationAllowableReuseDuration = 0
     func invalidate() {}
