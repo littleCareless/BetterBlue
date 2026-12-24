@@ -414,6 +414,10 @@ struct VehicleEntity: AppEntity {
     @Property(title: "Is Climate On")
     var isClimateOn: Bool?
 
+    /// Engine running at last report; drives presence grading
+    /// (engine-on readings go stale far sooner than parked ones).
+    var engineOn: Bool?
+
     @Property(title: "Last Updated")
     var lastUpdated: Date?
 
@@ -603,6 +607,7 @@ struct VehicleEntity: AppEntity {
         case .unknown, nil: isLocked = nil
         }
         isClimateOn = bbVehicle.reportedAirOn
+        engineOn = bbVehicle.engineOn
         if let loc = bbVehicle.location {
             latitude = loc.latitude
             longitude = loc.longitude
@@ -677,6 +682,7 @@ struct WidgetVehicleSummary: Codable, Equatable, Sendable {
     let percent: Double?
     let updated: Date?
     let locked, climate: Bool?
+    let engine: Bool?
 
     let controls: [GarageControl]?
 
@@ -693,6 +699,7 @@ struct WidgetVehicleSummary: Codable, Equatable, Sendable {
         updated = value.lastUpdated
         locked = value.isLocked
         climate = value.isClimateOn
+        engine = value.engineOn
     }
 
     var entity: VehicleEntity {
@@ -703,6 +710,7 @@ struct WidgetVehicleSummary: Codable, Equatable, Sendable {
         value.lastUpdated = updated
         value.isLocked = locked
         value.isClimateOn = climate
+        value.engineOn = engine
         value.gasRange = range
         return value
     }

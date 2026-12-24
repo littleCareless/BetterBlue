@@ -12,10 +12,16 @@ struct LockScreenConfiguration: WidgetConfigurationIntent {
 }
 
 private struct RemoteEntry: TimelineEntry {
-    let date = Date()
+    var date = Date()
     let car: VehicleEntity?
     let action: K5RemoteAction
     let scene: ClimatePresetEntity?
+
+    var presence: VehiclePresence {
+        VehiclePresenceResolver.presence(
+            lastReportedAt: car?.lastUpdated, engineOn: car?.engineOn, now: date
+        )
+    }
 }
 
 private struct RemoteProvider: AppIntentTimelineProvider {
@@ -31,7 +37,14 @@ private struct RemoteProvider: AppIntentTimelineProvider {
 
     func timeline(for configuration: LockScreenConfiguration, in context: Context) async -> Timeline<RemoteEntry> {
         let entry = await snapshot(for: configuration, in: context)
-        return Timeline(entries: [entry], policy: .never)
+        var entries = [entry]
+        let flip = VehiclePresenceResolver.nextTransitionDate(
+            lastReportedAt: entry.car?.lastUpdated, engineOn: entry.car?.engineOn, now: entry.date
+        )
+        if let flip {
+            entries.append(RemoteEntry(date: flip, car: entry.car, action: entry.action, scene: entry.scene))
+        }
+        return Timeline(entries: entries, policy: .after(flip ?? entry.date.addingTimeInterval(6 * 60 * 60)))
     }
 }
 
@@ -46,7 +59,14 @@ struct K5LockScreenWidget: Widget {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(car.displayName)，\(entry.scene?.presetName ?? entry.action.label)")
+                    .overlay(alignment: .topTrailing) {
+                        if entry.presence == .stale || entry.presence == .offline {
+                            Image(systemName: "clock.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .accessibilityLabel("\(car.displayName)，\(entry.scene?.presetName ?? entry.action.label)\(entry.presence == .live || entry.presence == .unknown ? "" : "，数据已过期")")
                 } else {
                     Label("请选择车辆", systemImage: "car")
                 }

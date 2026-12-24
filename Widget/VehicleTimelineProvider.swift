@@ -15,6 +15,14 @@ struct VehicleWidgetEntry: TimelineEntry {
     let vehicle: VehicleEntity?
     let configuration: VehicleWidgetIntent
     let appearance = WidgetVehicleSummary.readTheme() ?? "system"
+
+    /// Presence grade as of this entry's date, so a flip entry
+    /// renders stale without any reload or network access.
+    var presence: VehiclePresence {
+        VehiclePresenceResolver.presence(
+            lastReportedAt: vehicle?.lastUpdated, engineOn: vehicle?.engineOn, now: date
+        )
+    }
 }
 
 struct VehicleTimelineProvider: AppIntentTimelineProvider {
@@ -62,8 +70,19 @@ struct VehicleTimelineProvider: AppIntentTimelineProvider {
         }
         #endif
 
-        let entry = VehicleWidgetEntry(date: currentDate, vehicle: updatedVehicle, configuration: configuration)
-        return Timeline(entries: [entry], policy: .never)
+        // Flip entry: at the presence transition instant the system
+        // swaps in the stale caption by itself — no reload budget
+        // spent, no network. Policy asks for a reload after the
+        // flip (or in 6h) so fresh data can replace the snapshot.
+        var entries = [VehicleWidgetEntry(date: currentDate, vehicle: updatedVehicle, configuration: configuration)]
+        let flip = VehiclePresenceResolver.nextTransitionDate(
+            lastReportedAt: updatedVehicle?.lastUpdated, engineOn: updatedVehicle?.engineOn, now: currentDate
+        )
+        if let flip {
+            entries.append(VehicleWidgetEntry(date: flip, vehicle: updatedVehicle, configuration: configuration))
+        }
+        let nextRefresh = flip ?? currentDate.addingTimeInterval(6 * 60 * 60)
+        return Timeline(entries: entries, policy: .after(nextRefresh))
     }
 
     private func target(_ configuration: VehicleWidgetIntent, in vehicles: [VehicleEntity]) -> VehicleEntity? {
