@@ -26,7 +26,8 @@ struct VehicleWidgetEntryView: View {
                 buttons: entry.configuration.slotButtons,
                 followHome: entry.configuration.followHome,
                 textColor: ink,
-                showGasPercent: entry.configuration.showGasPercentage
+                showGasPercent: entry.configuration.showGasPercentage,
+                presence: entry.presence
             )
             .containerBackground(for: .widget) {
                 LinearGradient(
@@ -59,11 +60,12 @@ struct VehicleControlsWidget: View {
     let followHome: Bool
     let textColor: Color
     let showGasPercent: Bool
+    var presence: VehiclePresence = .live
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
         GarageWidget(vehicle: vehicle, ink: textColor, customButtons: followHome ? nil : buttons,
-                     family: family, showGasPercent: showGasPercent)
+                     family: family, showGasPercent: showGasPercent, presence: presence)
     }
 }
 
@@ -159,17 +161,17 @@ struct LockScreenVehicleWidgetView: View {
         if let vehicle = entry.vehicle {
             switch family {
             case .accessoryCircular:
-                LockScreenRangeWidget(vehicle: vehicle, center: circularCenter)
+                LockScreenRangeWidget(vehicle: vehicle, center: circularCenter, presence: entry.presence)
                     .containerBackground(for: .widget) {
                         Color.clear
                     }
             case .accessoryRectangular:
-                LockScreenWideRangeWidget(vehicle: vehicle)
+                LockScreenWideRangeWidget(vehicle: vehicle, presence: entry.presence)
                     .containerBackground(for: .widget) {
                         Color.clear
                     }
             default:
-                LockScreenRangeWidget(vehicle: vehicle)
+                LockScreenRangeWidget(vehicle: vehicle, presence: entry.presence)
                     .containerBackground(for: .widget) {
                         Color.clear
                     }
@@ -237,14 +239,18 @@ struct VehicleRingGauge: View {
 struct LockScreenRangeWidget: View {
     let vehicle: VehicleEntity
     var center: VehicleRingGauge.Center = .percentage
+    var presence: VehiclePresence = .live
 
     var body: some View {
         VehicleRingGauge(vehicle: vehicle, center: center)
+            .opacity(presence == .offline ? 0.55 : 1)
+            .accessibilityLabel(presence == .live ? vehicle.displayName : "\(vehicle.displayName)，数据已过期")
     }
 }
 
 struct LockScreenWideRangeWidget: View {
     let vehicle: VehicleEntity
+    var presence: VehiclePresence = .live
 
     var body: some View {
         HStack(spacing: 10) {
@@ -256,9 +262,16 @@ struct LockScreenWideRangeWidget: View {
                     .fontWeight(.medium)
                     .lineLimit(1)
 
-                Text(vehicle.rangeText)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+                if presence == .live || presence == .unknown {
+                    Text(vehicle.rangeText)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Label(presence == .offline ? "多日未更新" : "数据已过期", systemImage: "clock")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                }
             }
 
             Spacer()
@@ -324,6 +337,7 @@ private struct GarageWidget: View {
     let customButtons: [ConfiguredWidgetButton]?
     let family: WidgetFamily
     let showGasPercent: Bool
+    var presence: VehiclePresence = .live
     private var compact: Bool { family == .systemSmall }
     private var large: Bool { family == .systemLarge }
 
@@ -350,7 +364,15 @@ private struct GarageWidget: View {
     private var readings: some View {
         VStack(alignment: large ? .trailing : .leading, spacing: 3) {
             Text(status).font(.system(size: compact ? 12 : 14, weight: .medium))
-            Text(update).font(.system(size: compact ? 10 : 12)).foregroundStyle(ink.opacity(0.62))
+                .foregroundStyle(presence == .offline ? ink.opacity(0.55) : ink)
+            HStack(spacing: 3) {
+                if presence == .stale || presence == .offline {
+                    Image(systemName: "clock")
+                }
+                Text(update)
+            }
+            .font(.system(size: compact ? 10 : 12))
+            .foregroundStyle(presence == .stale || presence == .offline ? Color.orange : ink.opacity(0.62))
         }.frame(maxWidth: family == .systemMedium ? 135 : nil, alignment: .leading)
     }
 
@@ -363,7 +385,14 @@ private struct GarageWidget: View {
 
     private var update: String {
         guard let date = vehicle.lastUpdated else { return "暂无更新时间" }
-        return ChinaDisplayTime.compact(date) + " 更新"
+        switch presence {
+        case .live, .unknown:
+            return ChinaDisplayTime.compact(date) + " 更新"
+        case .stale:
+            return "更新于 " + ChinaDisplayTime.compact(date) + " · 数据可能已过期"
+        case .offline:
+            return "多日未更新 · " + ChinaDisplayTime.compact(date)
+        }
     }
 
     private var url: URL {
@@ -401,7 +430,7 @@ private struct GarageWidget: View {
                             Capsule().fill(ink.opacity(0.16))
                                 .overlay(alignment: .leading) {
                                     if let fuel, fuel > 0 {
-                                        Capsule().fill(fuel <= 15 ? Color.orange : Color.green)
+                                        Capsule().fill(presence == .offline ? Color.gray : (fuel <= 15 ? Color.orange : Color.green))
                                             .frame(width: bar * fuel / 100)
                                     }
                                 }.frame(width: bar, height: 3)

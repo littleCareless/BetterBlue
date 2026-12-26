@@ -1136,6 +1136,7 @@ struct PersistentVehicleSheet: View {
                     fuelRangeText: safeGasRange.map { "\(rangeValueText($0.range.length, units: $0.range.units)) \(appSettings.preferredDistanceUnit.abbreviation)" },
                     showsFuelCard: true,
                     usesScenes: bbVehicle.isChinaKia,
+                    presence: presence(at: Date()),
                     stations: stations,
                     onFuel: { fuelPresented = true },
                     onLocation: { sheetPresentation.show(.vehicleMap(vehicle: bbVehicle)) },
@@ -1146,6 +1147,19 @@ struct PersistentVehicleSheet: View {
                     FuelDashboard(vehicle: bbVehicle, percent: bbVehicle.cabinStatus?.fuelPercent ?? safeGasRange?.percentage,
                                   range: safeGasRange?.range, stations: stations)
                         .id(bbVehicle.vin)
+                }
+
+                // Comfort row: reported climate/defrost/seat state is
+                // only meaningful while the report is live; when it
+                // goes stale the whole row disappears rather than
+                // presenting old state as current.
+                if presence(at: Date()) == .live, !comfortItems.isEmpty {
+                    Label(comfortItems.joined(separator: " · "), systemImage: "fan")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DSColor.textSecondary)
+                        .lineLimit(1)
+                        .padding(.top, 8)
+                        .accessibilityLabel("座舱状态：" + comfortItems.joined(separator: "，"))
                 }
 
                 if bbVehicle.isChinaKia {
@@ -1346,9 +1360,9 @@ struct PersistentVehicleSheet: View {
                         if let locked = knownLockState {
                             Text(locked ? "已上锁" : "未上锁")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(locked ? DSColor.success : DSColor.warning)
+                                .foregroundStyle(presence(at: Date()) == .offline ? DSColor.textTertiary : (locked ? DSColor.success : DSColor.warning))
                                 .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background((locked ? DSColor.success : DSColor.warning).opacity(0.13),
+                                .background((presence(at: Date()) == .offline ? DSColor.textTertiary : (locked ? DSColor.success : DSColor.warning)).opacity(0.13),
                                             in: Capsule())
                         }
                         if bbVehicle.isChinaKia || weatherManager.badgeText != nil {
@@ -1395,7 +1409,7 @@ struct PersistentVehicleSheet: View {
                     if let p = heroEnergyPercent {
                         ProgressBarTrack(
                             value: max(0, min(100, p)),
-                            tint: p <= (15) ? DSColor.warning : DSColor.accent
+                            tint: presence(at: Date()) == .offline ? DSColor.textTertiary : (p <= 15 ? DSColor.warning : DSColor.accent)
                         )
                         .frame(width: 88, height: 5)
                     } else {
@@ -1781,6 +1795,35 @@ struct PersistentVehicleSheet: View {
         }
     }
 
+    /// Presence grade of the latest vehicle report. The cabin
+    /// report's own engine flag wins over the retained vehicle flag,
+    /// so a partial payload cannot grade against a mixed frame.
+    private func presence(at date: Date) -> VehiclePresence {
+        VehiclePresenceResolver.presence(
+            lastReportedAt: bbVehicle.syncDate ?? bbVehicle.lastUpdated,
+            engineOn: bbVehicle.cabinStatus?.engineOn ?? bbVehicle.engineOn,
+            now: date
+        )
+    }
+
+    /// Reported comfort state, shown only while presence is live.
+    private var comfortItems: [String] {
+        var items: [String] = []
+        if let airOn = bbVehicle.reportedAirOn {
+            items.append(airOn ? "空调已开启" : "空调已关闭")
+        }
+        if let setPoint = bbVehicle.reportedSetPoint {
+            items.append("设定 " + setPoint)
+        }
+        if bbVehicle.cabinStatus?.defrostOn == true { items.append("除霜中") }
+        if bbVehicle.cabinStatus?.steeringWheelHeatingOn == true { items.append("方向盘加热") }
+        if bbVehicle.cabinStatus?.rearWindowHeating == true { items.append("后窗加热") }
+        let seatStates = bbVehicle.cabinStatus?.seatHeatStates.map { Array($0.values) } ?? []
+        if seatStates.contains(where: { (6...8).contains($0) }) { items.append("座椅加热") }
+        if seatStates.contains(where: { (3...5).contains($0) }) { items.append("座椅通风") }
+        return items
+    }
+
     private func refreshCaption(at date: Date) -> String {
         let refresh = VehicleRefreshCoordinator.shared
         if refresh.connected == false { return "网络未连接" }
@@ -1789,9 +1832,22 @@ struct PersistentVehicleSheet: View {
             return "刷新失败"
         }
         if bbVehicle.isChinaKia {
-            if let report = bbVehicle.syncDate { return "最后更新 " + formatLastUpdated(report) }
-            if let fetched = bbVehicle.lastSuccessfulStatusFetch { return "查询 " + formatLastUpdated(fetched) }
-            return "点击刷新车况"
+            if let report = bbVehicle.syncDate {
+                switch presence(at: date) {
+                case .live, .unknown:
+                    return "最后更新 " + formatLastUpdated(report)
+                case .stale:
+                    return "数据可能已过期 · 最后更新 " + formatLastUpdated(report)
+                case .offline:
+                    return "多日未更新 · 最后更新 " + formatLastUpdated(report)
+                }
+            }
+            // Distinguish "we queried, the car has not reported"
+            // from "never queried on this device".
+            if let fetched = bbVehicle.lastSuccessfulStatusFetch {
+                return "已查询 " + formatLastUpdated(fetched) + " · 车辆未上报"
+            }
+            return "尚未查询车况"
         }
         if let report = bbVehicle.syncDate {
             let prefix = refresh.isStale(bbVehicle, now: date) ? "待更新 · 上报 " : "上报 "

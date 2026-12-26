@@ -10,6 +10,7 @@
 ## 客户端、渲染与工具
 
 - [nkristek/Highlight](https://github.com/nkristek/Highlight) 提供语法高亮。可选的 Live Activity 后端使用 [Parse 的 node-apn](https://www.npmjs.com/package/@parse/node-apn) 与 [AWS SDK for JavaScript](https://github.com/aws/aws-sdk-js)。
+- 控车验证默认开启、Watch 写前指令日志、Widget 过期翻转与首页状态分级的设计参考 [0dthq/rivolt](https://github.com/0dthq/rivolt)（MIT，Copyright (c) 2026 ZeroDowntime LLC）与 [q10283245/zhilian-car-control](https://github.com/q10283245/zhilian-car-control)（MIT，Copyright (c) 2026 q10283245 and contributors）的 UI/策略层；仅借设计并以驰弦自己的类型重写，未引入其协议、SDK 或素材。
 - 感谢 Apple 的 Swift、SwiftUI、SwiftData、WidgetKit、App Intents 与 WatchConnectivity，以及 [Unity](https://unity.com/)、[URP](https://docs.unity3d.com/Manual/urp/)、[glTFast](https://github.com/Unity-Technologies/com.unity.cloud.gltfast) 与 [Khronos glTF](https://github.com/KhronosGroup/glTF) 社区。开场资源的解析参考 [Lottie 格式](https://lottie.github.io/lottie-spec/)。
 - Unity 宿主、生命周期和导出处理参考 [Unity 的 UaaL 示例](https://github.com/Unity-Technologies/uaal-example)、[原生插件示例](https://github.com/Unity-Technologies/nativePlugin-example)、[bdeweygit/unity-swiftui](https://github.com/bdeweygit/unity-swiftui)、[DavidPeicho/unity-swiftui-example](https://github.com/DavidPeicho/unity-swiftui-example)、[David Peicho 的集成文章](https://davidpeicho.github.io/blog/unity-integration-swiftui/) 与 [chiahsien/UnityInSwiftUI](https://github.com/chiahsien/UnityInSwiftUI)。[迁移记录](CHECKPOINT.md)保留了各方案的取舍。
 - 感谢 [Google Filament](https://github.com/google/filament) 对早期渲染原型的支持。旧记录将测试模型归于 FormDrive，原始作者与许可尚待确认，未随公开源码分发。

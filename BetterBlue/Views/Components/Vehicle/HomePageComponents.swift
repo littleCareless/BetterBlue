@@ -309,6 +309,9 @@ struct HomeDualCards: View {
     var fuelRangeText: String? = nil
     var showsFuelCard = false
     var usesScenes = false
+    /// Presence grade of the underlying report: stale/offline
+    /// readings must not alarm or pose as current comfort state.
+    var presence: VehiclePresence = .live
     var stations: NearbyFuelStations? = nil
     var onFuel: () -> Void = {}
     @State private var scannerPresented = false
@@ -347,10 +350,13 @@ struct HomeDualCards: View {
     }
 
     private var fuelCard: some View {
-        let tint = (fuelPercent ?? 100) <= 15 ? DSColor.warning : DSColor.accent
+        // An old low reading must not trigger a low-fuel warning.
+        let tint = presence == .offline ? DSColor.textTertiary
+            : ((fuelPercent ?? 100) <= 15 ? DSColor.warning : DSColor.accent)
         return metricCard(
             title: stations?.count.map { "附近 \($0) 站 · 油量" } ?? "油量 · 附近油站", value: fuelPercent.map { "\(Int($0.rounded()))" } ?? "—", unit: "%",
-            footer: "燃油续航", footerValue: fuelRangeText ?? "—"
+            footer: presence == .offline ? "多日未更新" : (presence == .stale ? "数据可能已过期" : "燃油续航"),
+            footerValue: fuelRangeText ?? "—"
         ) {
             if let fuelPercent {
                 ProgressBarTrack(value: fuelPercent, tint: tint)
@@ -369,7 +375,7 @@ struct HomeDualCards: View {
                         Image(systemName: "chevron.right")
                     }
                     .dsText(DSTypography.label, color: DSColor.textSecondary)
-                    Text(setPoint ?? (climateOn == false ? "已关闭" : "—"))
+                    Text(presence == .live ? (setPoint ?? (climateOn == false ? "已关闭" : "—")) : "状态未知")
                         .dsText(DSTypography.metricSmall)
                         .lineLimit(1).minimumScaleFactor(0.7)
                 }

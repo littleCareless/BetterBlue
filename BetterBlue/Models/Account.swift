@@ -27,8 +27,27 @@ enum RemoteControlAuth {
         return UserDefaults(suiteName: group)
     }
 
+    /// Tri-state preference: unset means enabled (the default), an
+    /// explicitly stored false is the only opt-out. Users who turned
+    /// verification off before this default existed keep it off.
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
+
     static func publishPreference(_ enabled: Bool) {
         sharedDefaults?.set(enabled, forKey: key)
+    }
+
+    /// Mirror the tri-state into the app group without materialising a
+    /// default: an unset preference must stay unset in the shared
+    /// defaults, because extensions read "not explicitly false" as
+    /// enabled and refuse to send without the phone's auth UI.
+    static func publishCurrentPreference() {
+        if let stored = UserDefaults.standard.object(forKey: key) as? Bool {
+            sharedDefaults?.set(stored, forKey: key)
+        } else {
+            sharedDefaults?.removeObject(forKey: key)
+        }
     }
 
     static func authenticate(reason: String) async throws {
@@ -40,14 +59,16 @@ enum RemoteControlAuth {
             context.invalidate()
             evaluating = false
         }
-        context.localizedFallbackTitle = ""
+        // Device-owner authentication, not biometrics-only: a failed
+        // or locked-out Face/Touch ID falls back to the device
+        // passcode instead of making remote control impossible.
         context.touchIDAuthenticationAllowableReuseDuration = 0
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            throw Failure(error?.localizedDescription ?? "请在系统设置中启用面容 ID 或触控 ID。")
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            throw Failure("请先为手机设置锁屏密码，再使用控车验证。")
         }
         do {
-            let verified = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+            let verified = try await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                             localizedReason: reason)
             try Task.checkCancellation()
             guard verified else { throw Failure("身份验证未通过。") }
@@ -76,7 +97,7 @@ enum RemoteControlAuth {
             }
             return
         }
-        guard UserDefaults.standard.bool(forKey: key) else { return }
+        guard isEnabled else { return }
         try await authenticate(reason: "确认身份以" + action)
         #endif
     }
@@ -1406,7 +1427,8 @@ extension BBAccount {
         command: VehicleCommand,
         modelContext: ModelContext,
         climatePresetName: String? = nil,
-        climatePresetIcon: String? = nil
+        climatePresetIcon: String? = nil,
+        onReceipt: (@MainActor (String) -> Void)? = nil
     ) async throws -> VehicleCommandOutcome {
         guard bbVehicle.isLive, bbVehicle.account === self else { throw CancellationError() }
         let registration = bbVehicle.regId
@@ -1475,8 +1497,14 @@ extension BBAccount {
                     try await api.sendCommandWithOutcome(for: target, command: command, authToken: authToken)
                 }
                 if bbVehicle.isChinaKia, let china = chinaAPI {
-                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
-                                 target: target, client: china, token: authToken, engine: isClimate)
+                    // A caller that journals the command (Watch) owns
+                    // receipt tracking; don't poll the same receipt twice.
+                    if let onReceipt {
+                        if !submission.id.isEmpty { onReceipt(submission.id) }
+                    } else {
+                        trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                     target: target, client: china, token: authToken, engine: isClimate)
+                    }
                     return outcome
                 }
             } catch let error as APIError where !isClimate && allowAuthRetry && shouldRetryCommand(after: error) {
@@ -1492,8 +1520,12 @@ extension BBAccount {
                     try await api.sendCommandWithOutcome(for: target, command: command, authToken: fresh)
                 }
                 if bbVehicle.isChinaKia, let china = chinaAPI {
-                    trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
-                                 target: target, client: china, token: fresh, engine: isClimate)
+                    if let onReceipt {
+                        if !submission.id.isEmpty { onReceipt(submission.id) }
+                    } else {
+                        trackCommand(submission.id, title: command.verificationAction, car: bbVehicle,
+                                     target: target, client: china, token: fresh, engine: isClimate)
+                    }
                     return outcome
                 }
             }
@@ -1542,16 +1574,32 @@ extension BBAccount {
         trackCommand(receipt, title: "近光灯及鸣笛", car: vehicle, target: target, client: api, token: token)
     }
 
+    /// Single read of an existing China command receipt. Never
+    /// re-sends the command; used to resolve a journaled Watch
+    /// command after the Watch app was killed mid-flight.
     @MainActor
-    @discardableResult
-    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .lock, modelContext: modelContext)
+    func pollChinaCommandReceipt(
+        _ receipt: String,
+        vehicle: BBVehicle,
+        modelContext: ModelContext
+    ) async throws -> KiaChinaAPIClient.ActionStatus {
+        let (api, token, target) = try await chinaVehicleSession(vin: vehicle.vin, modelContext: modelContext)
+        guard target.regId == vehicle.regId else { throw APIError(message: "请重新选择车辆") }
+        return try await api.pollActionStatus(msgId: receipt, vehicle: target, authToken: token)
     }
 
     @MainActor
     @discardableResult
-    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .unlock, modelContext: modelContext)
+    func lockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext,
+                     onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .lock, modelContext: modelContext, onReceipt: onReceipt)
+    }
+
+    @MainActor
+    @discardableResult
+    func unlockVehicle(_ vehicle: BBVehicle, modelContext: ModelContext,
+                       onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .unlock, modelContext: modelContext, onReceipt: onReceipt)
     }
 
     // MARK: - 中国区独有控车
@@ -1593,7 +1641,8 @@ extension BBAccount {
         options: ClimateOptions? = nil,
         modelContext: ModelContext,
         presetName: String? = nil,
-        presetIcon: String? = nil
+        presetIcon: String? = nil,
+        onReceipt: (@MainActor (String) -> Void)? = nil
     ) async throws -> VehicleCommandOutcome {
         var resolvedPresetName = presetName
         var resolvedPresetIcon = presetIcon
@@ -1621,14 +1670,16 @@ extension BBAccount {
             command: .startClimate(climateOptions),
             modelContext: modelContext,
             climatePresetName: resolvedPresetName,
-            climatePresetIcon: resolvedPresetIcon
+            climatePresetIcon: resolvedPresetIcon,
+            onReceipt: onReceipt
         )
     }
 
     @MainActor
     @discardableResult
-    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext) async throws -> VehicleCommandOutcome {
-        try await sendCommand(for: vehicle, command: .stopClimate, modelContext: modelContext)
+    func stopClimate(_ vehicle: BBVehicle, modelContext: ModelContext,
+                     onReceipt: (@MainActor (String) -> Void)? = nil) async throws -> VehicleCommandOutcome {
+        try await sendCommand(for: vehicle, command: .stopClimate, modelContext: modelContext, onReceipt: onReceipt)
     }
 }
 
