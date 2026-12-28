@@ -17,84 +17,104 @@ struct NoticeCenterView: View {
     @State private var urgent: [KiaNoticeItem] = []
     @State private var loading = true
     @State private var errorText: String?
-    @State private var rawBytesNormal = 0
-    @State private var rawBytesUrgent = 0
+    @State private var restored = false
 
     var body: some View {
         DSList {
-            if let lastRead { Text("上次查询 · " + ChinaDisplayTime.record(lastRead)).font(.caption).foregroundStyle(.secondary) }
-            if let errorText {
+            Section { sourceRow }
+
+            if !urgent.isEmpty {
                 Section {
-                    Label(errorText, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
+                    ForEach(Array(urgent.enumerated()), id: \.offset) { _, item in row(item) }
+                } header: {
+                    Label("紧急公告", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(DSColor.warning)
                 }
             }
 
-            if !urgent.isEmpty {
-                Section("紧急公告") {
-                    ForEach(urgent) { item in row(item) }
+            if !normal.isEmpty {
+                Section("普通公告") {
+                    ForEach(Array(normal.enumerated()), id: \.offset) { _, item in row(item) }
                 }
-            }
-
-            Section("公告") {
-                if normal.isEmpty && !loading {
-                    Text(emptyReason)
-                        .font(.footnote)
-                        .foregroundStyle(DSColor.textSecondary)
+            } else if !loading, errorText == nil, urgent.isEmpty {
+                Section {
+                    Label("暂无可显示的公告", systemImage: "tray")
+                        .dsText(.subheadline, color: DSColor.textSecondary)
                 }
-                ForEach(normal) { item in row(item) }
             }
             KiaPageReadings(vehicle, .notices)
         }
         .navigationTitle("通知中心")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .overlay { if loading { ProgressView() } }
         .manualCloudRead("通知中心", restore: {
             guard let saved = vehicle.offlinePages.load("notices", as: [KiaNoticeItem].self) else { return false }
             normal = saved.value.filter { !$0.isUrgent }
             urgent = saved.value.filter { $0.isUrgent }
             lastRead = saved.date
+            restored = true
             loading = false
             return true
         }) { await load() }
     }
 
-    private var emptyReason: String {
-        lastRead != nil ? "暂无普通公告" : "暂无可显示的公告，下拉可重新获取。"
+    private var sourceRow: some View {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            Label("起亚官方公告", systemImage: "megaphone")
+                .dsText(DSTypography.headline)
+                .accessibilityAddTraits(.isHeader)
+            if loading {
+                ProgressView("正在查询公告…")
+                    .font(.subheadline)
+            } else if let errorText {
+                Label(errorText, systemImage: "exclamationmark.triangle")
+                    .dsText(.subheadline, color: DSColor.warning)
+            }
+            if let lastRead {
+                Text((restored ? "本地保存时间 · " : "上次查询 · ") + ChinaDisplayTime.record(lastRead))
+                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
+            }
+            if !loading {
+                Text("下拉可重新查询普通公告和紧急公告。")
+                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
+            }
+        }
+        .padding(.vertical, DSSpacing.xs)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func row(_ item: KiaNoticeItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if item.isUrgent {
-                    Text("紧急").font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(DSColor.warning.opacity(0.15), in: Capsule())
-                        .foregroundStyle(DSColor.warning)
-                }
-                Text(item.title ?? "公告")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(item.title == nil ? DSColor.textTertiary : DSColor.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let body = item.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let date = item.dateText.map { KiaPageDetails.date($0) ?? $0 }
+        let details = [date, item.category].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            if !title.isEmpty {
+                Text(title)
+                    .dsText(.body.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
             }
-            if let b = item.body {
-                Text(b).font(.subheadline).foregroundStyle(DSColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+            if !body.isEmpty {
+                Text(body)
+                    .dsText(.body)
+                    .lineSpacing(3)
             }
-            HStack(spacing: 6) {
-                if let d = item.dateText {
-                    Text(KiaPageDetails.date(d) ?? d).font(.system(size: 11)).foregroundStyle(DSColor.textTertiary)
-                }
-                if let c = item.category {
-                    Text(c).font(.system(size: 10)).foregroundStyle(DSColor.textTertiary)
-                }
-                if !item.hasKnownFields {
-                    Text("字段未识别").font(.system(size: 10)).foregroundStyle(DSColor.warning)
-                }
+            if title.isEmpty && body.isEmpty {
+                Label("未能识别这条公告的标题和正文", systemImage: "questionmark.circle")
+                    .dsText(.subheadline, color: DSColor.warning)
+            }
+            if !details.isEmpty {
+                Text(details).dsText(DSTypography.caption, color: DSColor.textSecondary)
             }
         }
-        .padding(.vertical, 2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, DSSpacing.xs)
+        .textSelection(.enabled)
+    }
+
+    private func updateFailed(_ reason: String) {
+        errorText = normal.isEmpty && urgent.isEmpty ? reason : reason + "仍显示上次的公告。"
     }
 
     private func load() async {
@@ -102,29 +122,29 @@ struct NoticeCenterView: View {
         defer { loading = false }
         errorText = nil
         guard let account = vehicle.account else {
-            errorText = "无账号上下文"
+            updateFailed("账号未就绪，请检查登录状态。")
             return
         }
 
-        guard let context = vehicle.modelContext else { errorText = "车辆未就绪"; return }
+        guard let context = vehicle.modelContext else { updateFailed("车辆信息尚未就绪。"); return }
         do { try await account.initialize(modelContext: context) }
-        catch { errorText = "登录会话不可用"; return }
+        catch { updateFailed("无法使用当前登录会话，请检查账号。"); return }
         let n = await account.diagNoticeList(vin: vehicle.vin)
         let u = await account.diagUrgentNotice(vin: vehicle.vin)
-        rawBytesNormal = (try? JSONSerialization.data(withJSONObject: n))?.count ?? 0
-        rawBytesUrgent = (try? JSONSerialization.data(withJSONObject: u))?.count ?? 0
-
-        guard !n.isEmpty || !u.isEmpty else { errorText = "未能更新公告"; return }
+        guard !n.isEmpty || !u.isEmpty else { updateFailed("未能获取公告。"); return }
         if !n.isEmpty { normal = NoticeProvider.parse(n, urgent: false) }
         if !u.isEmpty { urgent = NoticeProvider.parse(u, urgent: true) }
-        if n.isEmpty || u.isEmpty { errorText = "部分公告未能更新" }
+        if n.isEmpty {
+            errorText = normal.isEmpty ? "普通公告未能更新。" : "普通公告未能更新，仍显示上次的普通公告。"
+            if urgent.isEmpty { errorText?.append("本次没有可显示的紧急公告。") }
+        } else if u.isEmpty {
+            errorText = urgent.isEmpty ? "紧急公告未能更新。" : "紧急公告未能更新，仍显示上次的紧急公告。"
+            if normal.isEmpty { errorText?.append("本次没有可显示的普通公告。") }
+        }
+        restored = false
+        lastRead = .now
         if !normal.isEmpty || !urgent.isEmpty {
             vehicle.offlinePages.save(normal + urgent, as: "notices")
-            lastRead = .now
-        }
-
-        if normal.isEmpty && urgent.isEmpty && rawBytesNormal + rawBytesUrgent == 0 {
-            errorText = "两个公告接口均无返回（可能未登录或服务未开通）"
         }
     }
 }

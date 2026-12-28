@@ -8,214 +8,222 @@ import SwiftUI
 
 struct MoreView: View {
     let vehicle: BBVehicle
-    @Environment(\.modelContext) private var context
-
-    private struct Entry: Identifiable {
-        let id: String
-        let title: String
-        let subtitle: String?
-        let icon: String
-        let tint: Color
-        let destination: AnyView
-    }
-
-    private var vehicleEntries: [Entry] {
-        [
-            Entry(
-                id: "engine",
-                title: "远程启动",
-                subtitle: "启动/关闭引擎与空调",
-                icon: "power",
-                tint: DSColor.accent,
-                destination: AnyView(EngineRemoteControlView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "climateset",
-                title: "空调设定",
-                subtitle: "本次远程启动的温度、除霜与时长",
-                icon: "fan",
-                tint: DSColor.textSecondary,
-                destination: AnyView(ClimateSettingsSheet(vehicle: vehicle))
-            ),
-            Entry(
-                id: "status",
-                title: "车况",
-                subtitle: "锁、门窗、胎压与续航",
-                icon: "gauge.with.dots.needle.67percent",
-                tint: DSColor.accent,
-                destination: AnyView(VehicleStatusDetailView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "autocare",
-                title: "车辆诊断",
-                subtitle: "17 项系统自检",
-                icon: "stethoscope",
-                tint: DSColor.success,
-                destination: AnyView(AutoCareView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "safety",
-                title: "驾驶洞察",
-                subtitle: "安全驾驶评分",
-                icon: "chart.bar.doc.horizontal",
-                tint: DSColor.textSecondary,
-                destination: AnyView(SafetyScoreView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "userset",
-                title: "用户设定",
-                subtitle: "车辆个性化设置",
-                icon: "slider.horizontal.3",
-                tint: DSColor.textSecondary,
-                destination: AnyView(KiaCpwSettingsView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "reservation",
-                title: "预约启动",
-                subtitle: "定时启动与温度",
-                icon: "clock.badge.checkmark",
-                tint: DSColor.textSecondary,
-                destination: AnyView(EngineReservationView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "info",
-                title: "车辆信息",
-                subtitle: "车型、VIN 与账号",
-                icon: "car.fill",
-                tint: DSColor.textSecondary,
-                destination: AnyView(VehicleInfoView(bbVehicle: vehicle))
-            ),
-            Entry(
-                id: "trips",
-                title: "行程与油耗",
-                subtitle: "行程记录、油量与续航",
-                icon: "road.lanes",
-                tint: DSColor.textSecondary,
-                destination: AnyView(ChinaTripView(vehicle: vehicle))
-            ),
-            Entry(
-                id: "noti",
-                title: "提醒设置",
-                subtitle: "推送与状态提醒",
-                icon: "bell.badge",
-                tint: DSColor.textSecondary,
-                destination: AnyView(NotificationSettingsView(vehicle: vehicle))
-            ),
-        ]
-    }
-
-    private var accountEntries: [Entry] {
-        guard let account = vehicle.account else { return [] }
-        var items: [Entry] = [
-            Entry(
-                id: "account",
-                title: "账号与安全",
-                subtitle: account.username,
-                icon: "person.circle",
-                tint: DSColor.textSecondary,
-                destination: AnyView(AccountInfoView(account: account))
-            ),
-            Entry(
-                id: "settings",
-                title: "设置",
-                subtitle: "单位、通知与调试",
-                icon: "gearshape",
-                tint: DSColor.textSecondary,
-                destination: AnyView(SettingsView())
-            ),
-        ]
-        items.append(Entry(
-            id: "notices",
-            title: "通知中心",
-            subtitle: "官方公告与紧急公告",
-            icon: "bell",
-            tint: DSColor.textSecondary,
-            destination: AnyView(NoticeCenterView(vehicle: vehicle))
-        ))
-        #if DEBUG
-        items.append(Entry(
-            id: "api-diagnostics",
-            title: "API 诊断（只读）",
-            subtitle: "Debug：白名单只读探针",
-            icon: "stethoscope",
-            tint: DSColor.textSecondary,
-            destination: AnyView(APIDiagnosticsView(vehicle: vehicle))
-        ))
-        #endif
-        return items
-    }
+    @State private var showingClimate = false
+    private var simulated: Bool { vehicle.account?.brandEnum == .fake }
 
     var body: some View {
         DSPage {
-            section("车辆", entries: vehicleEntries)
-            if vehicle.isChinaKia {
-                if let profile = vehicle.account?.cachedChinaProfile(for: vehicle), profile.individualWindowCount > 0 {
-                    NavigationLink("分区车窗控制") { ChinaWindowView(vehicle: vehicle, profile: profile) }
+            VStack(alignment: .leading, spacing: DSSpacing.lg) {
+                vehicleShortcuts
+                if vehicle.isChinaKia || vehicle.isSimulatedK5 {
+                    K5BatteryCard(vehicle: vehicle)
                 }
-                section("车联服务", entries: [
-                    Entry(id: "places", title: "收藏地址", subtitle: "百度地图与高德地图",
-                          icon: "star", tint: DSColor.accent,
-                          destination: AnyView(FavoritePlacesView(vehicle: vehicle))),
-                    Entry(id: "backup", title: "用户设定备份", subtitle: "创建备份或发送到本车",
-                          icon: "icloud", tint: DSColor.accent,
-                          destination: AnyView(ProfileBackupView(vehicle: vehicle)))
-                ] + KiaServiceQuery.allCases.map { service in
-                    Entry(id: service.rawValue, title: service.rawValue, subtitle: nil,
-                          icon: "car.circle", tint: DSColor.accent,
-                          destination: AnyView(ChinaServiceView(vehicle: vehicle, service: service)))
-                })
-            }
-            if vehicle.isChinaKia, let quota = vehicle.account?.chinaAPI?.latestQuota {
-                DSCardSection(title: "最近一次接口配额") {
-                    DSInfoRow("服务", value: quota.host)
-                    DSInfoRow("剩余次数", value: "\(quota.remaining) / \(quota.limit)")
-                    DSInfoRow("记录时间", value: quota.observed.formatted())
-                    if let reset = quota.reset { DSInfoRow("预计重置", value: reset.formatted()) }
+                if simulated {
+                    simulatedServices
+                } else {
+                    vehicleServices
+                    vehicleSettings
                 }
-            }
-            if vehicle.bleFunc == "1" {
-                DSCardSection(title: "蓝牙钥匙") {
-                    KiaMiniProgramButton {
-                        DSRow(icon: "key.fill", iconTint: DSColor.accent,
-                              title: "蓝牙钥匙管理", subtitle: "微信 · KiaConnect 小程序",
-                              showsSeparator: false) {
-                            Image(systemName: "arrow.up.forward.app")
-                                .foregroundStyle(DSColor.textTertiary)
-                        }
+                if vehicle.isChinaKia { connectedServices }
+                if vehicle.account != nil { appServices }
+                if vehicle.isChinaKia, let quota = vehicle.account?.chinaAPI?.latestQuota {
+                    DSCardSection(title: "最近一次接口配额") {
+                        DSInfoRow("服务", value: quota.host)
+                        DSInfoRow("剩余次数", value: "\(quota.remaining) / \(quota.limit)", active: true)
+                        DSInfoRow("记录时间", value: quota.observed.formatted())
+                        if let reset = quota.reset { DSInfoRow("预计重置", value: reset.formatted()) }
                     }
-                    .buttonStyle(.plain)
                 }
-            }
-            if !accountEntries.isEmpty {
-                section("账号", entries: accountEntries)
             }
         }
-        .navigationTitle("更多")
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .navigationTitle("更多服务")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingClimate) {
+            ClimateSettingsSheet(vehicle: vehicle)
+        }
     }
 
-    private func section(_ title: String, entries: [Entry]) -> some View {
-        DSCardSection(title: title) {
+    private var vehicleShortcuts: some View {
+        DSCard(padding: 0) {
             VStack(spacing: 0) {
-                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                NavigationLink {
+                    VehicleInfoView(bbVehicle: vehicle)
+                } label: {
+                    ProfileVehicleLabel(vehicle: vehicle, heading: "车辆信息")
+                        .accessibilityHint("查看车型、VIN 与账号")
+                }
+                Divider().padding(.horizontal, DSSpacing.md)
+                VehicleShortcutGrid {
                     NavigationLink {
-                        entry.destination
+                        VehicleStatusDetailView(vehicle: vehicle)
                     } label: {
-                        DSRow(
-                            icon: entry.icon,
-                            iconTint: entry.tint,
-                            title: entry.title,
-                            subtitle: entry.subtitle,
-                            showsSeparator: index < entries.count - 1
-                        ) {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(DSColor.textTertiary)
-                        }
+                        VehicleShortcutLabel("车况", icon: "gauge.with.dots.needle.67percent", detail: "查看车门、胎压和续航")
                     }
-                    .buttonStyle(.plain)
+                    NavigationLink {
+                        EngineRemoteControlView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("远程启动", icon: "power", detail: "打开引擎和空调控制")
+                    }
+                    Button { showingClimate = true } label: {
+                        VehicleShortcutLabel("空调设定", icon: "fan", detail: "设置本次启动的温度、除霜和时长")
+                    }
+                    NavigationLink {
+                        EngineReservationView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel(simulated ? "预约预览" : "预约启动", icon: "clock.badge.checkmark",
+                                             detail: simulated ? "本地预览时间和温度，不发送预约" : "设置启动时间和温度")
+                    }
                 }
             }
+            .buttonStyle(DSPressStyle())
+        }
+    }
+
+    private var simulatedServices: some View {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            DSCard(padding: 0) {
+                VehicleShortcutGrid {
+                    NavigationLink {
+                        FakeVehicleDetailView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("模拟状态", icon: "slider.horizontal.3", detail: "编辑模拟里程、门窗和空调")
+                    }
+                    NavigationLink {
+                        ClimateScenesView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("空调场景", icon: "fan", detail: "管理本地空调预设")
+                    }
+                    NavigationLink {
+                        ChinaTripView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("行程油耗", icon: "road.lanes", detail: "查看模拟油量和里程")
+                    }
+                    NavigationLink {
+                        AutoCareView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("车辆诊断", icon: "stethoscope", detail: "查看模拟车况与车机报告")
+                    }
+                }
+                .buttonStyle(DSPressStyle())
+            }
+            Text("当前使用本地模拟车。关联实车后可按车辆配置使用驾驶评分、通知和车辆个性化设置。")
+                .font(.footnote).foregroundStyle(DSColor.textSecondary)
+                .padding(.horizontal, DSSpacing.sm)
+        }
+    }
+
+    private var vehicleServices: some View {
+        DSCard(padding: 0) {
+            VehicleShortcutGrid {
+                NavigationLink {
+                    ChinaTripView(vehicle: vehicle)
+                } label: {
+                    VehicleShortcutLabel("行程油耗", icon: "road.lanes", detail: "查看行程记录、油量和续航")
+                }
+                NavigationLink {
+                    SafetyScoreView(vehicle: vehicle)
+                } label: {
+                    VehicleShortcutLabel("驾驶洞察", icon: "chart.bar.doc.horizontal", detail: "查看安全驾驶评分")
+                }
+                NavigationLink {
+                    AutoCareView(vehicle: vehicle)
+                } label: {
+                    VehicleShortcutLabel("车辆诊断", icon: "stethoscope", detail: "查看系统自检结果")
+                }
+                if vehicle.account != nil {
+                    NavigationLink {
+                        NoticeCenterView(vehicle: vehicle)
+                    } label: {
+                        VehicleShortcutLabel("通知中心", icon: "bell", detail: "查看官方公告和紧急公告")
+                    }
+                }
+            }
+            .buttonStyle(DSPressStyle())
+        }
+    }
+
+    private var vehicleSettings: some View {
+        VehicleMenuGroup(title: "车辆设置") {
+            if vehicle.bleFunc == "1" {
+                KiaMiniProgramButton {
+                    VehicleMenuRow("蓝牙钥匙管理", icon: "key.fill", detail: "微信 · KiaConnect 小程序", external: true)
+                }
+            }
+            if vehicle.isChinaKia, let profile = vehicle.account?.cachedChinaProfile(for: vehicle),
+               profile.individualWindowCount > 0 {
+                NavigationLink {
+                    ChinaWindowView(vehicle: vehicle, profile: profile)
+                } label: {
+                    VehicleMenuRow("分区车窗控制", icon: "car.side")
+                }
+            }
+            NavigationLink {
+                KiaCpwSettingsView(vehicle: vehicle)
+            } label: {
+                VehicleMenuRow("用户设定", icon: "slider.horizontal.3", detail: "车辆个性化设置")
+            }
+            if vehicle.isChinaKia {
+                NavigationLink {
+                    ProfileBackupView(vehicle: vehicle)
+                } label: {
+                    VehicleMenuRow("用户设定备份", icon: "icloud", detail: "创建备份或发送到本车")
+                }
+            }
+            NavigationLink {
+                NotificationSettingsView(vehicle: vehicle)
+            } label: {
+                VehicleMenuRow("提醒设置", icon: "bell.badge", detail: "推送与状态提醒")
+            }
+        }
+    }
+
+    private var connectedServices: some View {
+        VehicleMenuGroup(title: "车联服务") {
+            NavigationLink {
+                FavoritePlacesView(vehicle: vehicle)
+            } label: {
+                VehicleMenuRow("收藏地址", icon: "star", detail: "百度地图与高德地图")
+            }
+            ForEach(KiaServiceQuery.allCases, id: \.rawValue) { service in
+                NavigationLink {
+                    ChinaServiceView(vehicle: vehicle, service: service)
+                } label: {
+                    VehicleMenuRow(service.rawValue, icon: serviceIcon(service))
+                }
+            }
+        }
+    }
+
+    private func serviceIcon(_ service: KiaServiceQuery) -> String {
+        switch service {
+        case .monthly: "calendar"
+        case .valet: "parkingsign.circle"
+        case .notices: "megaphone"
+        case .version: "map"
+        case .alerts: "bell.badge"
+        case .destination: "figure.walk"
+        @unknown default: "car.circle"
+        }
+    }
+
+    private var appServices: some View {
+        VehicleMenuGroup(title: "应用与服务") {
+            NavigationLink {
+                SettingsView(embedded: true)
+            } label: {
+                VehicleMenuRow("设置", icon: "gearshape", detail: "账号、车辆、小组件与单位")
+            }
+            #if DEBUG
+            if !simulated {
+                NavigationLink {
+                    APIDiagnosticsView(vehicle: vehicle)
+                } label: {
+                    VehicleMenuRow("API 诊断（只读）", icon: "stethoscope", detail: "Debug · 手动查询")
+                }
+            }
+            #endif
         }
     }
 }
@@ -254,11 +262,11 @@ struct ChinaServiceView: View {
                     .disabled(loading)
                     .onChange(of: month) { sections = []; message = nil }
             }
-            Button("查询") { request = UUID() }
+            Button(loading ? "查询中…" : "查询") { request = UUID() }
                 .buttonStyle(.glassProminent)
                 .disabled(loading)
-            if loading { ProgressView() }
-            if let message { Text(message).foregroundStyle(.secondary) }
+            if loading { ProgressView().accessibilityLabel("正在查询") }
+            if let message { Text(message).foregroundStyle(DSColor.textSecondary) }
             ForEach(sections.indices, id: \.self) { index in
                 let section = sections[index]
                 DSCardSection(title: section.title) {
@@ -283,6 +291,7 @@ struct ChinaServiceView: View {
             if !sections.isEmpty { KiaPageReadings(vehicle, .service(service)) }
         }
         .navigationTitle(service.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: request) {
             guard let id = request else { return }
             loading = true
@@ -346,6 +355,7 @@ private struct ProfileBackupView: View {
         }
         .disabled(busy)
         .navigationTitle("用户设定备份")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: vehicle.regId) {
             guard let saved = vehicle.offlinePages.load("backups", as: [KiaProfileBackup].self) else { return }
             backups = saved.value
@@ -416,7 +426,7 @@ private struct ManualCloudRead: ViewModifier {
                         Text("点击刷新或下拉获取最新数据。")
                     } actions: {
                         if busy {
-                            ProgressView()
+                            ProgressView("正在刷新…")
                         } else {
                             Button("刷新") { request = Task { await run() } }
                                 .buttonStyle(.glassProminent)

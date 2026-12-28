@@ -2,17 +2,6 @@
 //  GeneralSettingsView.swift
 //  BetterBlue
 //
-//  通用设置页（完整对应 activity_settings.xml）：
-//  - 账号与安全
-//  - 初始画面动画（Kia Lottie 开关 + 预览）
-//  - 主题颜色跟随系统（共用 profileAppearance，同步 Unity 与 BetterBlueApp）
-//  - Siri 快捷指令
-//  - 个人信息授权设置 / 用户协议 / 隐私协议 / 隐私政策摘要 / 个人信息收集清单 / 第三方信息共享清单
-//  - 应用权限管理 / 开源许可证
-//  - 当前版本 / ICP 备案号
-//  - 退出登录（POST /api/v1/spa/devices/logout + 完整本地清理）
-//
-
 import BetterBlueKit
 import CoreLocation
 import LocalAuthentication
@@ -23,17 +12,16 @@ import UIKit
 import UserNotifications
 
 struct GeneralSettingsView: View {
-    let account: BBAccount
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
+    var defaultMode: VehicleModelMode = .scene
+    @AppStorage(VehicleModelMode.preferenceKey) private var savedMode: VehicleModelMode?
+    private var modelMode: VehicleModelMode { savedMode ?? defaultMode }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("vehicleChinaClockLighting") private var chinaClockLighting = false
     @AppStorage(VehicleRenderBridge.Place.preferenceKey) private var place = VehicleRenderBridge.Place.studio
     @AppStorage("profileAppearance") private var appearance = "system"
     @AppStorage(KiaSplashDefaults.enabledKey) private var splashEnabled = true
 
-    @State private var confirmingLogout = false
-    @State private var isLoggingOut = false
     @State private var previewingSplash = false
 
     private var appVersionText: String {
@@ -45,37 +33,26 @@ struct GeneralSettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            DSList {
-                // ═══ 账号与安全 ═══
-                Section {
-                    NavigationLink {
-                        AccountInfoView(account: account)
-                    } label: {
-                        Label("账号与安全", systemImage: "lock.shield")
-                    }
-                }
-
-                // ═══ 显示与快捷控制 ═══
-                Section("通用") {
-                    Toggle(isOn: $splashEnabled) {
-                        Label("初始画面动画", systemImage: "sparkles")
-                    }
-
-                    if splashEnabled {
-                        Button {
-                            previewingSplash = true
-                        } label: {
-                            HStack {
-                                Label("预览起亚开场动画", systemImage: "play.circle")
-                                Spacer()
-                                Text("2.0 秒")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
+        DSList {
+            Section {
+                let layout = typeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xs))
+                    : AnyLayout(HStackLayout(spacing: DSSpacing.sm))
+                layout {
+                    Label("首页车模", systemImage: "car.side")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Picker("首页车模", selection: Binding(get: { modelMode }, set: { savedMode = $0 })) {
+                        ForEach(VehicleModelMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
                         }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: typeSize >= .xxLarge ? .infinity : 152)
+                    .accessibilityIdentifier("vehicleModelMode")
+                }
 
+                if modelMode == .scene {
                     NavigationLink {
                         VehiclePlaceGallery(selection: $place)
                     } label: {
@@ -85,145 +62,133 @@ struct GeneralSettingsView: View {
                             Label("车模场景", systemImage: "cube")
                         }
                     }
-
-                    Picker(selection: $appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("日间").tag("light")
-                        Text("夜间").tag("dark")
-                    } label: {
-                        Label("日夜主题", systemImage: "circle.lefthalf.filled")
-                    }
-
-                    if appearance == "system" {
-                        Toggle("按北京时间模拟场景光照", isOn: $chinaClockLighting)
-                        Text("关闭时，车模场景与手机日夜外观同步。开启后，中国境内车辆的场景亮度随北京时间变化。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    NavigationLink {
-                        SiriShortcutsGuideView()
-                    } label: {
-                        Label("Siri 快捷指令", systemImage: "mic.badge.plus")
-                    }
-
-                    NavigationLink {
-                        SettingsView(scope: .preferences)
-                    } label: {
-                        Label("应用偏好设置", systemImage: "slider.horizontal.3")
-                    }
                 }
 
-                // ═══ 隐私与协议 ═══
-                Section("隐私与协议") {
-                    DSNavigationLink("个人信息授权设置", systemImage: "person.crop.circle.badge.checkmark") {
-                        PersonalInfoAuthView()
-                    }
-                    DSNavigationLink("用户协议", systemImage: "doc.text") {
-                        LegalDocumentView(
-                            title: "用户协议",
-                            summary: "起亚车联网（Kia Connect）用户服务协议",
-                            detail: "本客户端用于连接您的车联网账号并执行车辆状态查询与远程控制。使用前请确保您已阅读并同意官方车联网服务条款。"
-                        )
-                    }
-                    DSNavigationLink("隐私协议", systemImage: "hand.raised") {
-                        LegalDocumentView(
-                            title: "隐私协议",
-                            summary: "起亚车联网隐私政策",
-                            detail: "您的账号令牌仅存储在设备系统钥匙串（Keychain）中，车辆状态缓存仅保存在本机数据库与您的个人 iCloud（如启用）中。"
-                        )
-                    }
-                    DSNavigationLink("隐私政策摘要", systemImage: "doc.plaintext") {
-                        LegalDocumentView(
-                            title: "隐私政策摘要",
-                            summary: "核心隐私保护要点",
-                            detail: "1. 仅在必要时请求定位、通知、相册与生物识别权限。\n2. 登录凭据使用 Keychain 加密保存，退出登录时立即清除。\n3. 不会向第三方广告平台上传车辆 VIN 或位置信息。"
-                        )
-                    }
-                    DSNavigationLink("个人信息收集清单", systemImage: "list.bullet") {
-                        LegalDocumentView(
-                            title: "个人信息收集清单",
-                            summary: "功能与对应信息清单",
-                            detail: "• 账号登录：用户名/手机号、会话令牌（存 Keychain）\n• 车辆控制：VIN、车辆标识、远程控制 PIN\n• 头像设置：您主动选择的相册图片\n• 定位与地图：仅在查看车辆位置或天气时使用设备位置"
-                        )
-                    }
-                    DSNavigationLink("第三方信息共享清单", systemImage: "person.2") {
-                        LegalDocumentView(
-                            title: "第三方信息共享清单",
-                            summary: "网络通信与系统服务说明",
-                            detail: "• 车联网服务端（prd.cn-ccapi.kia.com / uars-k.hmgmobility.com.cn）：用于登录鉴权与车辆指令通信。\n• Apple APNs / MapKit / WeatherKit：用于系统推送通知、地图定位与天气展示。"
-                        )
-                    }
-                    DSNavigationLink("应用权限管理", systemImage: "lock.shield") {
-                        AppPermissionManagementView()
-                    }
-                    DSNavigationLink("开源许可证", systemImage: "doc.text") {
-                        LegalDocumentView(
-                            title: "开源许可证",
-                            summary: "BetterBlue 开源项目与第三方组件",
-                            detail: "BetterBlue 及 BetterBlueKit 遵循对应开源许可协议。第三方依赖清单与许可证文本随工程仓库一并维护。"
-                        )
-                    }
+                Picker(selection: $appearance) {
+                    Text("跟随系统").tag("system")
+                    Text("日间").tag("light")
+                    Text("夜间").tag("dark")
+                } label: {
+                    Label("日夜主题", systemImage: "circle.lefthalf.filled")
                 }
 
-                // ═══ 版本与备案 ═══
-                Section("关于") {
-                    DSInfoRow("当前版本", value: appVersionText, symbol: "info.circle")
-                    DSInfoRow("ICP 备案号", value: "待确认", symbol: "doc.text")
+                if modelMode == .scene && appearance == "system" {
+                    Toggle("按北京时间模拟场景光照", isOn: $chinaClockLighting)
+                    Text("开启后，中国境内车辆的场景亮度随北京时间变化。关闭后跟随手机日夜外观。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("外观与车模")
+            } footer: {
+                Text(modelMode == .image
+                     ? "使用凯酷静态车图，减少耗电。下拉可查看车况和快捷控制。"
+                     : "3D 车模仅作示意。左右滑动旋转，双指缩放或平移，轻点两下复位。")
+            }
+
+            Section("启动动画") {
+                Toggle(isOn: $splashEnabled) {
+                    Label("初始画面动画", systemImage: "sparkles")
                 }
 
-                // ═══ 退出登录 ═══
-                Section {
-                    Button(role: .destructive) {
-                        confirmingLogout = true
+                if splashEnabled {
+                    Button {
+                        previewingSplash = true
                     } label: {
-                        HStack {
-                            Spacer()
-                            if isLoggingOut {
-                                ProgressView()
-                            } else {
-                                Text("退出登录")
-                                    .fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
+                        DSInfoRow("预览起亚开场动画", value: "2 秒", symbol: "play.circle", tint: DSColor.accent)
                     }
-                    .disabled(isLoggingOut)
                 }
             }
-            .navigationTitle("通用设置")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+
+            Section("快捷控制") {
+                NavigationLink {
+                    SiriShortcutsGuideView()
+                } label: {
+                    Label("Siri 快捷指令", systemImage: "mic.badge.plus")
                 }
             }
-            .confirmationDialog("退出当前账号？", isPresented: $confirmingLogout, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
-                    Task { await performLogout() }
+
+            // ═══ 隐私与协议 ═══
+            Section("隐私与协议") {
+                DSNavigationLink("个人信息授权设置", systemImage: "person.crop.circle.badge.checkmark") {
+                    PersonalInfoAuthView()
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将向服务端发起设备登出，并清除本机凭据、缓存头像及关联车辆。")
+                DSNavigationLink("应用权限管理", systemImage: "lock.shield") {
+                    AppPermissionManagementView()
+                }
+                DSNavigationLink("协议与隐私政策", systemImage: "doc.text") {
+                    policies
+                }
             }
-            .fullScreenCover(isPresented: $previewingSplash) {
-                KiaSplashView {
-                    previewingSplash = false
+
+            Section("关于") {
+                DSNavigationLink("开源许可证", systemImage: "doc.text") {
+                    LegalDocumentView(
+                        title: "开源许可证",
+                        summary: "BetterBlue 开源项目与第三方组件",
+                        detail: "BetterBlue 及 BetterBlueKit 遵循对应开源许可协议。第三方依赖清单与许可证文本随工程仓库一并维护。"
+                    )
                 }
+                DSInfoRow("当前版本", value: appVersionText, symbol: "info.circle")
+                DSInfoRow("ICP 备案号", value: "待确认", symbol: "doc.text")
             }
         }
-        .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: modelMode)
+        .sensoryFeedback(.selection, trigger: modelMode)
+        .sensoryFeedback(.selection, trigger: appearance)
+        .navigationTitle("通用设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $previewingSplash) {
+            KiaSplashView {
+                previewingSplash = false
+            }
+        }
     }
 
-    private func performLogout() async {
-        isLoggingOut = true
-        for vehicle in account.safeVehicles {
-            CommandCompletionWatcher.cancel(vin: vehicle.vin)
+    private var policies: some View {
+        DSList {
+            DSNavigationLink("用户协议", systemImage: "doc.text") {
+                LegalDocumentView(
+                    title: "用户协议",
+                    summary: "起亚车联网（Kia Connect）用户服务协议",
+                    detail: "本客户端用于连接您的车联网账号并执行车辆状态查询与远程控制。使用前请确保您已阅读并同意官方车联网服务条款。"
+                )
+            }
+            DSNavigationLink("隐私协议", systemImage: "hand.raised") {
+                LegalDocumentView(
+                    title: "隐私协议",
+                    summary: "起亚车联网隐私政策",
+                    detail: "您的账号令牌仅存储在设备系统钥匙串（Keychain）中，车辆状态缓存仅保存在本机数据库与您的个人 iCloud（如启用）中。"
+                )
+            }
+            DSNavigationLink("隐私政策摘要", systemImage: "doc.plaintext") {
+                LegalDocumentView(
+                    title: "隐私政策摘要",
+                    summary: "核心隐私保护要点",
+                    detail: "1. 仅在必要时请求定位、通知、相册与生物识别权限。\n2. 登录凭据使用 Keychain 加密保存，退出登录时立即清除。\n3. 不会向第三方广告平台上传车辆 VIN 或位置信息。"
+                )
+            }
+            DSNavigationLink("个人信息收集清单", systemImage: "list.bullet") {
+                LegalDocumentView(
+                    title: "个人信息收集清单",
+                    summary: "功能与对应信息清单",
+                    detail: "• 账号登录：用户名/手机号、会话令牌（存 Keychain）\n• 车辆控制：VIN、车辆标识、远程控制 PIN\n• 头像设置：您主动选择的相册图片\n• 定位与地图：仅在查看车辆位置或天气时使用设备位置"
+                )
+            }
+            DSNavigationLink("第三方信息共享清单", systemImage: "person.2") {
+                LegalDocumentView(
+                    title: "第三方信息共享清单",
+                    summary: "网络通信与系统服务说明",
+                    detail: "• 车联网服务端（prd.cn-ccapi.kia.com / uars-k.hmgmobility.com.cn）：用于登录鉴权与车辆指令通信。\n• Apple APNs / MapKit / WeatherKit：用于系统推送通知、地图定位与天气展示。"
+                )
+            }
         }
-        ProfileAvatarCache.shared.clearAll()
-        UserCenterIdentity.clearCache(accountId: account.id)
-        await BBAccount.logoutAndRemoveAccount(account, modelContext: modelContext)
-        isLoggingOut = false
-        dismiss()
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .navigationTitle("协议与隐私政策")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -433,14 +398,20 @@ private struct VehiclePlaceGallery: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressStyle())
+                    .accessibilityLabel(item.title)
                     .accessibilityAddTraits(item == selection ? .isSelected : [])
+                    .accessibilityHint("选择场景并返回通用设置")
                 }
                 Text("远山原野会随天气变化。无缝摄影棚不显示室外降水。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .padding()
         }
+        .dsSafeScrollEdges()
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .background(DSPageBackdrop())
         .navigationTitle("车模场景")
         .navigationBarTitleDisplayMode(.inline)
     }

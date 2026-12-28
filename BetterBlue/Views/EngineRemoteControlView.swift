@@ -18,6 +18,7 @@ struct EngineRemoteControlView: View {
     @State private var confirmingStart = false
     @State private var pending = false
     private var busy: Bool { runningStart != nil }
+    private var simulated: Bool { vehicle.account?.brandEnum == .fake }
     @State private var statusText: String?
     @State private var feedback: String?
     @State private var isError = false
@@ -25,37 +26,35 @@ struct EngineRemoteControlView: View {
     var body: some View {
         DSList {
             Section {
-                DSInfoRow("引擎（上次上报）", value: vehicle.engineOn.map { $0 ? "运行中" : "已关闭" } ?? "未知",
+                Label(vehicle.displayName, systemImage: "car.side")
+                    .dsText(DSTypography.headline)
+                DSInfoRow("引擎", value: vehicle.engineOn.map { $0 ? "运行中" : "已关闭" } ?? "未知",
                           symbol: "engine.combustion", active: vehicle.engineOn == true)
+                if let air = vehicle.reportedAirOn {
+                    DSInfoRow("空调", value: air ? "已开启" : "已关闭", symbol: "fan", active: air)
+                }
+                if let target = vehicle.reportedSetPoint {
+                    DSInfoRow("空调设定温度", value: target, symbol: "thermometer.medium")
+                }
             } header: {
-                Text("车辆")
+                Text(simulated ? "本地模拟" : "上次上报")
             }
 
             Section {
-                Button {
+                DSPrimaryButton("启动引擎", systemImage: "power", isBusy: runningStart == true,
+                                isEnabled: !busy) {
                     confirmingStart = true
-                } label: {
-                    HStack {
-                        Spacer()
-                        Image(systemName: "power")
-                        Text(runningStart == true ? "正在启动…" : "启动引擎")
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
                 }
-                .disabled(busy)
-
-                Button {
-                    Task { await run(start: false) }
-                } label: {
-                    HStack {
-                        Spacer()
-                        Image(systemName: "poweroff")
-                        Text(runningStart == false ? "正在关闭…" : "关闭引擎")
-                        Spacer()
+                .accessibilityHint("确认后使用空调预设远程启动")
+                HStack {
+                    Spacer()
+                    DSSecondaryButton("关闭引擎", systemImage: "stop.fill", isBusy: runningStart == false,
+                                      isEnabled: !busy) {
+                        Task { await run(start: false) }
                     }
+                    .accessibilityHint("立即提交停止远程启动指令")
+                    Spacer()
                 }
-                .disabled(busy)
             } header: {
                 Text("控制")
             } footer: {
@@ -79,7 +78,7 @@ struct EngineRemoteControlView: View {
             }
 
             Section {
-                Text("启动后车辆会按空调设定维持一段时间，超时自动熄火。")
+                Text(simulated ? "操作只更新模拟车辆的引擎和空调状态。启动后需手动停止。" : "启动后车辆会按空调设定维持一段时间，超时自动熄火。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -90,14 +89,15 @@ struct EngineRemoteControlView: View {
             Button("启动引擎") { Task { await run(start: true) } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("请确认车辆停在通风的室外，启动时将使用空调预设。")
+            Text(simulated ? "只模拟启动，不向实车发送指令。" : "将按空调预设启动 \(vehicle.displayName)。请确认车辆停在室外通风处，车内无人及宠物。")
         }
     }
 
     private func run(start: Bool) async {
         guard !busy else { return }
         pending = false
-        guard let account = vehicle.account else {
+        guard let selected = BBVehicle.BindingIdentity(vehicle, in: modelContext),
+              let account = vehicle.account else {
             feedback = "账号未就绪"
             isError = true
             return
@@ -116,6 +116,11 @@ struct EngineRemoteControlView: View {
                 try await account.startClimate(vehicle, options: nil, modelContext: modelContext)
             } else {
                 try await account.stopClimate(vehicle, modelContext: modelContext)
+            }
+            guard selected.matches(vehicle, in: modelContext) else { return }
+            if account.brandEnum == .fake {
+                feedback = start ? "模拟引擎已启动" : "模拟引擎已关闭"
+                return
             }
             if vehicle.isChinaKia { return }
             try await vehicle.waitForStatusChange(

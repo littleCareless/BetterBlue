@@ -28,9 +28,9 @@ enum DSSpacing {
     static let xxl: CGFloat = 32
 
     /// Left and right page margin for a full-screen page.
-    static let pageMargin = lg
+    static let pageMargin = md
     /// Gap between two stacked cards.
     static let cardGap = sm
     /// Gutter between the columns of a two-up metric row.
-    static let columnGap = sm
+    static let columnGap: CGFloat = 10
 }

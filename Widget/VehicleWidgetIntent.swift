@@ -17,8 +17,8 @@ struct VehicleWidgetIntent: WidgetConfigurationIntent {
     static let description = IntentDescription("选择车辆和常用功能")
 
     @Parameter(
-        title: "Vehicle",
-        description: "Select which vehicle this widget controls",
+        title: "车辆",
+        description: "选择小组件对应的车辆",
     )
     var vehicle: VehicleEntity?
 
@@ -27,7 +27,7 @@ struct VehicleWidgetIntent: WidgetConfigurationIntent {
     @Parameter(title: "跟随首页操作", default: true)
     var followHome: Bool
 
-    @Parameter(title: "Background")
+    @Parameter(title: "背景")
     var background: WidgetBackgroundEntity?
 
     @Parameter(title: "显示油量百分比", default: true)
@@ -38,28 +38,28 @@ struct VehicleWidgetIntent: WidgetConfigurationIntent {
     // to the classic Lock/Unlock/Start/Stop set when nothing is set.
     // Each button has an optional color override; "Default" follows the
     // app's per-vehicle action color.
-    @Parameter(title: "Button 1", optionsProvider: WidgetActionOptionsProvider(defaultKind: .lock))
+    @Parameter(title: "按钮 1", optionsProvider: WidgetActionOptionsProvider(defaultKind: .lock))
     var action1: WidgetActionEntity?
 
-    @Parameter(title: "Button 1 Color")
+    @Parameter(title: "按钮 1 颜色")
     var color1: WidgetColorEntity?
 
-    @Parameter(title: "Button 2", optionsProvider: WidgetActionOptionsProvider(defaultKind: .unlock))
+    @Parameter(title: "按钮 2", optionsProvider: WidgetActionOptionsProvider(defaultKind: .unlock))
     var action2: WidgetActionEntity?
 
-    @Parameter(title: "Button 2 Color")
+    @Parameter(title: "按钮 2 颜色")
     var color2: WidgetColorEntity?
 
-    @Parameter(title: "Button 3", optionsProvider: WidgetActionOptionsProvider(defaultKind: .startClimate))
+    @Parameter(title: "按钮 3", optionsProvider: WidgetActionOptionsProvider(defaultKind: .startClimate))
     var action3: WidgetActionEntity?
 
-    @Parameter(title: "Button 3 Color")
+    @Parameter(title: "按钮 3 颜色")
     var color3: WidgetColorEntity?
 
-    @Parameter(title: "Button 4", optionsProvider: WidgetActionOptionsProvider(defaultKind: .stopClimate))
+    @Parameter(title: "按钮 4", optionsProvider: WidgetActionOptionsProvider(defaultKind: .stopClimate))
     var action4: WidgetActionEntity?
 
-    @Parameter(title: "Button 4 Color")
+    @Parameter(title: "按钮 4 颜色")
     var color4: WidgetColorEntity?
 
     init(vehicle: VehicleEntity?) {
@@ -125,6 +125,14 @@ struct ConfiguredWidgetButton: Sendable {
 
 // MARK: - Color / background override entities
 
+private let widgetColorNames = [
+    "default": "默认", "blue": "蓝色", "green": "绿色", "red": "红色", "orange": "橙色",
+    "yellow": "黄色", "pink": "粉色", "purple": "紫色", "indigo": "靛蓝", "teal": "蓝绿",
+    "cyan": "青色", "mint": "薄荷绿", "brown": "棕色", "gray": "灰色", "silver": "银色",
+    "darkBlue": "深蓝", "lightBlue": "浅蓝", "darkGreen": "深绿", "white": "白色",
+    "black": "黑色", "darkGlass": "深色玻璃"
+]
+
 /// A palette color choice for a button override. The "Default" entry
 /// (id "default") means "no override — use the app's color".
 struct WidgetColorEntity: AppEntity, Identifiable, Sendable {
@@ -134,7 +142,7 @@ struct WidgetColorEntity: AppEntity, Identifiable, Sendable {
     /// Palette name to feed `CustomColor`, or nil for the Default entry.
     var paletteName: String? { id == "default" ? nil : id }
 
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Color"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "颜色"
     static let defaultQuery = WidgetColorQuery()
 
     var displayRepresentation: DisplayRepresentation {
@@ -142,12 +150,12 @@ struct WidgetColorEntity: AppEntity, Identifiable, Sendable {
     }
 
     static var appDefault: WidgetColorEntity {
-        WidgetColorEntity(id: "default", displayName: "Default")
+        WidgetColorEntity(id: "default", displayName: "默认")
     }
 
     static var all: [WidgetColorEntity] {
         [.appDefault] + CustomColor.palette.map {
-            WidgetColorEntity(id: $0.name, displayName: $0.displayName)
+            WidgetColorEntity(id: $0.name, displayName: widgetColorNames[$0.name] ?? $0.displayName)
         }
     }
 }
@@ -173,7 +181,7 @@ struct WidgetBackgroundEntity: AppEntity, Identifiable, Sendable {
     var id: String
     var displayName: String
 
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Background"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "背景"
     static let defaultQuery = WidgetBackgroundQuery()
 
     var displayRepresentation: DisplayRepresentation {
@@ -182,7 +190,7 @@ struct WidgetBackgroundEntity: AppEntity, Identifiable, Sendable {
 
     static var all: [WidgetBackgroundEntity] {
         BBVehicle.availableBackgrounds.map {
-            WidgetBackgroundEntity(id: $0.name, displayName: $0.displayName)
+            WidgetBackgroundEntity(id: $0.name, displayName: widgetColorNames[$0.name] ?? $0.displayName)
         }
     }
 
@@ -219,22 +227,20 @@ enum WidgetActionKind: String, Sendable {
 
     var defaultTitle: String {
         switch self {
-        case .lock: "Lock"
-        case .unlock: "Unlock"
-        case .startClimate: "启动默认场景"
-        case .stopClimate: "Stop Climate"
-        case .none: "None"
+        case .lock: "上锁"
+        case .unlock: "解锁"
+        case .startClimate: "远程启动"
+        case .stopClimate: "停止远程启动"
+        case .none: "不显示"
         }
     }
 
-    /// Icons match the original widget's button set (`fan`/`fan.slash`
-    /// rather than the filled variants) so the design stays unchanged.
     var icon: String {
         switch self {
         case .lock: "lock.fill"
         case .unlock: "lock.open.fill"
-        case .startClimate: "fan"
-        case .stopClimate: "fan.slash"
+        case .startClimate: "engine.combustion"
+        case .stopClimate: "poweroff"
         case .none: "circle.dashed"
         }
     }
@@ -270,10 +276,11 @@ struct WidgetActionEntity: AppEntity, Identifiable, Sendable {
     var presetVehicleName: String?
     var presetName: String?
     var presetIcon: String?
+    var scene: ClimatePresetEntity?
 
     var kind: WidgetActionKind { WidgetActionKind(rawValue: kindRaw) ?? .none }
 
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Vehicle Action"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "车辆操作"
     static let defaultQuery = WidgetActionQuery()
 
     var displayRepresentation: DisplayRepresentation {
@@ -285,6 +292,28 @@ struct WidgetActionEntity: AppEntity, Identifiable, Sendable {
             )
         }
         return DisplayRepresentation(title: "\(title)", image: .init(systemName: iconName))
+    }
+
+    func climatePreset(for vehicle: VehicleEntity) -> ClimatePresetEntity? {
+        guard kind == .startClimate else { return nil }
+        guard id != WidgetActionKind.startClimate.rawValue else {
+            guard presetId == nil, presetVin == nil, scene == nil else { return nil }
+            return vehicle.selectedPreset
+        }
+        guard let presetId, id == "preset:\(presetId.uuidString)", presetVin == vehicle.vin else { return nil }
+        // A legacy button has no embedded owner. It may only bind to the
+        // exact scene available on this vehicle, never its selected scene.
+        let choices = vehicle.presets.filter { $0.id == presetId }
+        if !vehicle.presets.isEmpty {
+            guard choices.count == 1, let current = choices.first, current.belongs(to: vehicle.identity),
+                  scene?.matches(current) != false
+            else { return nil }
+        }
+        guard let preset = scene ?? choices.first,
+              preset.id == presetId, preset.belongs(to: vehicle.identity),
+              preset.presetName == presetName, preset.presetIcon == presetIcon,
+              preset.vehicleName == presetVehicleName else { return nil }
+        return preset
     }
 
     // MARK: Fixed-action factories
@@ -317,13 +346,14 @@ struct WidgetActionEntity: AppEntity, Identifiable, Sendable {
             options.append(WidgetActionEntity(
                 id: "preset:\(preset.id.uuidString)",
                 kindRaw: WidgetActionKind.startClimate.rawValue,
-                title: "智能场景 · \(preset.presetName)",
+                title: "启动 · \(preset.presetName)",
                 iconName: preset.presetIcon,
                 presetId: preset.id,
                 presetVin: preset.vehicleVin,
                 presetVehicleName: preset.vehicleName,
                 presetName: preset.presetName,
-                presetIcon: preset.presetIcon
+                presetIcon: preset.presetIcon,
+                scene: preset
             ))
         }
         options.append(.none)
@@ -333,10 +363,20 @@ struct WidgetActionEntity: AppEntity, Identifiable, Sendable {
 
 struct WidgetActionQuery: EntityQuery {
     func entities(for identifiers: [WidgetActionEntity.ID]) async throws -> [WidgetActionEntity] {
-        let presets = (try? await ClimatePresetEntity.defaultQuery.suggestedEntities()) ?? []
+        let ids = identifiers.compactMap { id in
+            id.hasPrefix("preset:") ? UUID(uuidString: String(id.dropFirst("preset:".count))) : nil
+        }
+        let presets = ids.isEmpty ? [] : try await ClimatePresetEntity.defaultQuery.entities(for: ids)
         let all = WidgetActionEntity.allOptions(presets: presets)
         // Preserve the caller's requested ordering.
-        return identifiers.compactMap { id in all.first { $0.id == id } }
+        return identifiers.compactMap { id in
+            if let choice = all.first(where: { $0.id == id }) { return choice }
+            // Keep a removed preset visibly invalid. Dropping it could turn
+            // all four slots into nil and restore the legacy default buttons.
+            guard id.hasPrefix("preset:") else { return nil }
+            return WidgetActionEntity(id: id, kindRaw: WidgetActionKind.startClimate.rawValue,
+                                      title: "重选场景", iconName: "exclamationmark.circle")
+        }
     }
 
     func suggestedEntities() async throws -> [WidgetActionEntity] {
@@ -381,14 +421,24 @@ struct GarageControl: Codable, Equatable, Sendable {
 struct VehicleEntity: AppEntity {
     var homeControls: [GarageControl] = GarageControl.defaults
     static let typeDisplayRepresentation: TypeDisplayRepresentation =
-        "Vehicle"
+        "车辆"
     static let defaultQuery = VehicleQuery()
 
     var id: UUID
     var displayName: String
     var vin: String
+    var accountID: UUID?
+    var isSimulated: Bool?
+    var identity: WidgetVehicleIdentity {
+        WidgetVehicleIdentity(vehicleID: id, vin: vin, accountID: accountID, isSimulated: isSimulated)
+    }
+
+    func current(in vehicles: [VehicleEntity]) -> VehicleEntity? {
+        identity.match(in: vehicles, identity: \.identity)
+    }
+
     var fuelType: FuelType
-    @Property(title: "Range")
+    @Property(title: "续航")
     var rangeText: String
     var backgroundColorName: String
     var primaryColorName: String?
@@ -408,17 +458,17 @@ struct VehicleEntity: AppEntity {
     // surfaces them with the raw camelCase name (or, on some OS
     // versions, hides them entirely under "Other Details").
     //
-    @Property(title: "Is Locked")
+    @Property(title: "车门是否上锁")
     var isLocked: Bool?
 
-    @Property(title: "Is Climate On")
+    @Property(title: "空调是否开启")
     var isClimateOn: Bool?
 
     /// Engine running at last report; drives presence grading
     /// (engine-on readings go stale far sooner than parked ones).
     var engineOn: Bool?
 
-    @Property(title: "Last Updated")
+    @Property(title: "上次上报时间")
     var lastUpdated: Date?
 
     /// Vehicle's last reported latitude. Surfaced as a Number in
@@ -432,41 +482,41 @@ struct VehicleEntity: AppEntity {
     /// `_IntentValue` list doesn't include the replacement
     /// (`MKMapItem`) or even `CLLocation`. So separate Doubles
     /// it is until Apple updates App Intents.
-    @Property(title: "Latitude")
+    @Property(title: "纬度")
     var latitude: Double?
 
     /// Vehicle's last reported longitude. See `latitude`.
-    @Property(title: "Longitude")
+    @Property(title: "经度")
     var longitude: Double?
 
-    @Property(title: "Brand")
+    @Property(title: "品牌")
     var brand: String?
 
     /// Formatted gas range (e.g. "300 mi"). `nil` for pure EVs.
-    @Property(title: "Gas Range")
+    @Property(title: "燃油续航")
     var gasRange: String?
 
     /// Gas range as a raw number in the user's preferred distance
     /// unit. `nil` for pure EVs.
-    @Property(title: "Gas Range Value")
+    @Property(title: "燃油续航数值")
     var gasRangeValue: Double?
 
     /// Gas tank fill level (0–100). `nil` for pure EVs.
-    @Property(title: "Gas Fuel Percentage")
+    @Property(title: "剩余油量百分比")
     var gasFuelPercentage: Double?
 
     /// Whichever the legacy `Range` text uses — "mi" or "km" —
     /// reflecting the user's preferred distance unit at the moment
     /// this entity was built. Surfaced so a Shortcut can label a
     /// computed numeric range (or the odometer) without guessing.
-    @Property(title: "Range Unit")
+    @Property(title: "距离单位")
     var rangeUnit: String?
 
     /// Odometer as a whole number in the user's preferred distance
     /// unit (`Range Unit`), for logging mileage from a Shortcut.
     /// `nil` when the API hasn't reported one — a zero odometer
     /// means "not reported", not a brand-new car.
-    @Property(title: "Odometer")
+    @Property(title: "总里程")
     var odometer: Double?
 
     var primaryColor: Color { CustomColor.color(forName: primaryColorName, default: "blue") }
@@ -477,20 +527,26 @@ struct VehicleEntity: AppEntity {
     var stopColor: Color { CustomColor.color(forName: stopColorName, default: "gray") }
 
     var selectedPreset: ClimatePresetEntity? {
-        presets.first(where: \.isSelected)
+        let selected = presets.filter { $0.isSelected && $0.belongs(to: identity) }
+        return selected.count == 1 ? selected.first : nil
+    }
+
+    func accepts(_ scene: ClimatePresetEntity, in vehicles: [VehicleEntity]) -> Bool {
+        if scene.owner == nil {
+            guard scene.vehicleVin == vin, vehicles.filter({ $0.vin == vin }).count == 1 else { return false }
+        } else if !scene.belongs(to: identity) {
+            return false
+        }
+        // A display-only snapshot contains no presets. The app always checks
+        // the live store again before presenting the confirmation.
+        return presets.isEmpty || presets.filter { $0.belongs(to: identity) && scene.matches($0) }.count == 1
     }
 
     var displayRepresentation: DisplayRepresentation {
-        // Subtitle gives the Shortcuts magic-variable chip useful
-        // at-a-glance info — range + battery for EVs, range alone
-        // for ICE. Without a subtitle, the chip is just the name.
-        var subtitleParts: [String] = []
-        if !rangeText.isEmpty, rangeText != "--" {
-            subtitleParts.append(rangeText)
-        }
-        if let fuel = gasFuelPercentage {
-            subtitleParts.append("\(Int(fuel))%")
-        }
+        var subtitleParts = [displayRange, displayFuel].compactMap { $0 }
+        let presence = VehiclePresenceResolver.presence(lastReportedAt: lastUpdated, engineOn: engineOn)
+        if let warning = presence.widgetWarning { subtitleParts.insert(warning, at: 0) }
+        if isSimulated == true { subtitleParts.insert("模拟车辆", at: 0) }
         let subtitle = subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · ")
         return DisplayRepresentation(
             title: "\(displayName)",
@@ -557,11 +613,15 @@ struct VehicleEntity: AppEntity {
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppIdentifiers.appGroup) != nil,
            let data = UserDefaults(suiteName: AppIdentifiers.appGroup)?.data(forKey: "vehicle-widget.controls.v1"),
            let summaries = try? JSONDecoder().decode([WidgetVehicleSummary].self, from: data),
-           let controls = summaries.first(where: { $0.id == bbVehicle.id })?.controls, controls.count == 4 {
+           let controls = bbVehicle.widgetIdentity.match(in: summaries, identity: \.identity)?.controls,
+           controls.count == 4 {
             homeControls = controls
         }
         #endif
         id = bbVehicle.id
+        let owner = bbVehicle.widgetAccount
+        accountID = owner?.id
+        isSimulated = owner?.isSimulatedAccount
         displayName = bbVehicle.displayName
         vin = bbVehicle.vin
         fuelType = bbVehicle.fuelType
@@ -577,7 +637,7 @@ struct VehicleEntity: AppEntity {
         let resolvedGas: (text: String?, value: Double?, percent: Double?) = {
             guard bbVehicle.modelContext != nil,
                   let gas = bbVehicle.gasRange,
-                  gas.range.length > 0 else {
+                  gas.range.length.isFinite, gas.range.length > 0 else {
                 return (nil, nil, nil)
             }
             let value = gas.range.units.convert(gas.range.length, to: unit)
@@ -585,7 +645,8 @@ struct VehicleEntity: AppEntity {
             return (text, value, gas.percentage)
         }()
 
-        presets = allPresets.filter { preset in preset.vehicleVin == vin }
+        let identity = bbVehicle.widgetIdentity
+        presets = owner == nil ? [] : allPresets.filter { $0.belongs(to: identity) }
 
         // STEP 2: now self is fully initialized — safe to assign
         // through `@Property` wrapped setters.
@@ -615,47 +676,66 @@ struct VehicleEntity: AppEntity {
     }
 }
 
-struct VehicleQuery: EntityQuery {
-    func entities(
-        for identifiers: [UUID],
-    ) async throws -> [VehicleEntity] {
-        #if os(iOS)
-        if let shared = WidgetVehicleSummary.read() { return shared.filter { identifiers.contains($0.id) } }
-        #endif
-        let presets = try await ClimatePresetEntity.defaultQuery.suggestedEntities()
-        return try await MainActor.run {
-            let modelContainer = try createSharedModelContainer(enableCloudKit: false)
-            let context = ModelContext(modelContainer)
+extension VehicleEntity {
+    var widgetURL: URL? {
+        guard let accountID, !vin.isEmpty else { return nil }
+        return URL(string: "betterblue://vehicle")!.appendingPathComponent(vin).appending(queryItems: [
+            URLQueryItem(name: "vehicleID", value: id.uuidString),
+            URLQueryItem(name: "accountID", value: accountID.uuidString)
+        ])
+    }
 
-            let vehicles = try context.fetch(FetchDescriptor<BBVehicle>())
-            // Live UserDefaults read — see `AppSettings.liveDistanceUnit`.
-            let unit = AppSettings.liveDistanceUnit()
+    var validFuel: Double? {
+        guard let fuel = gasFuelPercentage, fuel.isFinite, (0...100).contains(fuel) else { return nil }
+        return fuel
+    }
 
-            return vehicles
-                .filter { identifiers.contains($0.id) }
-                .map { VehicleEntity(from: $0, with: unit, allPresets: presets) }
+    var displayFuel: String? { validFuel.map { "\(Int($0.rounded()))%" } }
+
+    var displayRange: String? {
+        let value = rangeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.first?.isNumber == true else { return nil }
+        return value
+    }
+}
+
+extension VehiclePresence {
+    var widgetWarning: String? {
+        switch self {
+        case .live: nil
+        case .unknown: "时间未知"
+        case .stale: "车况已过期"
+        case .offline: "长时间未更新"
         }
+    }
+}
+
+struct VehicleQuery: EntityQuery {
+    func entities(for identifiers: [UUID]) async throws -> [VehicleEntity] {
+        try await Self.fetch(identifiers)
     }
 
     func suggestedEntities() async throws -> [VehicleEntity] {
+        try await Self.fetch(nil)
+    }
+
+    @MainActor
+    private static func fetch(_ identifiers: [UUID]?) throws -> [VehicleEntity] {
+        guard !BBAccount.offlineReview else { return [] }
         #if os(iOS)
-        if let shared = WidgetVehicleSummary.read() { return shared }
-        #endif
-        let presets = try await ClimatePresetEntity.defaultQuery.suggestedEntities()
-        return try await MainActor.run {
-            let modelContainer = try createSharedModelContainer(enableCloudKit: false)
-            let context = ModelContext(modelContainer)
-
-            let descriptor = FetchDescriptor<BBVehicle>(
-                predicate: #Predicate { !$0.isHidden },
-                sortBy: [SortDescriptor(\.sortOrder)],
-            )
-
-            let vehicles = try context.fetch(descriptor)
-            let unit = AppSettings.liveDistanceUnit()
-
-            return vehicles.map { VehicleEntity(from: $0, with: unit, allPresets: presets) }
+        // The extension may only have a display snapshot. An intent running
+        // in the app can also resolve a previously configured hidden UUID.
+        if appModelContainer == nil, let shared = WidgetVehicleSummary.read() {
+            return shared.filter { car in
+                (identifiers?.contains(car.id) ?? true) && car.current(in: shared) != nil
+            }
         }
+        #endif
+        let store = try WidgetSelectionStore.open()
+        let unit = AppSettings.liveDistanceUnit()
+        return store.cars(includeHidden: identifiers != nil)
+            .filter { identifiers?.contains($0.id) ?? true }
+            .map { VehicleEntity(from: $0, with: unit, allPresets: store.scenes(for: $0)) }
     }
 
     /// Pre-fills every vehicle parameter (widgets, Control Center
@@ -677,19 +757,27 @@ import Security
 // Personal Team builds lack App Groups. Share display data only, never credentials or location.
 struct WidgetVehicleSummary: Codable, Equatable, Sendable {
     let id: UUID
+    // Optional so previously published display-only snapshots still decode.
+    let accountID: UUID?
+    let isSimulated: Bool?
     let name, vin, range, background: String
+    var identity: WidgetVehicleIdentity {
+        WidgetVehicleIdentity(vehicleID: id, vin: vin, accountID: accountID, isSimulated: isSimulated)
+    }
     let fuel: FuelType
     let percent: Double?
     let updated: Date?
     let locked, climate: Bool?
     let engine: Bool?
 
-    let controls: [GarageControl]?
+    var controls: [GarageControl]?
 
     init(_ vehicle: BBVehicle, controls: [GarageControl]) {
         self.controls = controls
         let value = VehicleEntity(from: vehicle, with: AppSettings.liveDistanceUnit(), allPresets: [])
         id = value.id
+        accountID = value.accountID
+        isSimulated = value.isSimulated
         name = value.displayName
         vin = value.vin
         range = value.rangeText
@@ -706,6 +794,8 @@ struct WidgetVehicleSummary: Codable, Equatable, Sendable {
         var value = VehicleEntity(id: id, displayName: name, vin: vin, fuelType: fuel,
                                   rangeText: range, gasFuelPercentage: percent,
                                   timestamp: updated ?? .distantPast, backgroundColorName: background)
+        value.accountID = accountID
+        value.isSimulated = isSimulated
         if let controls, controls.count == 4 { value.homeControls = controls }
         value.lastUpdated = updated
         value.isLocked = locked
@@ -765,7 +855,8 @@ struct WidgetVehicleSummary: Codable, Equatable, Sendable {
     private static let writes = DispatchQueue(label: "vehicle-widget.summary", qos: .utility)
 
     static func publish(_ values: [Self]) {
-        writes.async { write(values) }
+        // An orphan in a new publication must not look like a legacy snapshot.
+        writes.async { write(values.filter { $0.accountID != nil }) }
     }
 
     private static func write(_ values: [Self]) {

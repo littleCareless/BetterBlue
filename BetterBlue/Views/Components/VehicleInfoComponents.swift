@@ -20,11 +20,12 @@ struct VehicleBasicInfoSection: View {
             if let account = bbVehicle.account {
                 DSInfoRow("品牌", value: account.brandEnum.displayName, symbol: "car.side")
             }
-            DSInfoRow("车架号", value: bbVehicle.vin, symbol: "doc.on.doc")
-            .contentShape(Rectangle())
-            .onTapGesture {
-                copyVINToClipboard()
+            Button(action: copyVINToClipboard) {
+                DSInfoRow("车架号", value: bbVehicle.vin, symbol: "doc.on.doc")
             }
+            .buttonStyle(DSPressStyle())
+            .accessibilityHint("复制车架号")
+            .sensoryFeedback(.success, trigger: showingCopiedMessage) { _, visible in visible }
             DSInfoRow("动力类型", value: "燃油")
         }
     }

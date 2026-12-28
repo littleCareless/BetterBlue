@@ -39,17 +39,28 @@ struct NotificationSettingsView: View {
 
     var body: some View {
         DSList {
-            if let cachedAt {
-                Text("上次读取于" + ChinaDisplayTime.record(cachedAt) + "，下拉刷新后可修改。").font(.caption).foregroundStyle(.secondary)
+            Section {
+                DSInfoRow(vehicle.displayName, value: vehicle.isSimulatedK5 ? "模拟车辆" : "车辆提醒", symbol: "car.side")
+            } footer: {
+                if let cachedAt {
+                    Text("上次读取于\(ChinaDisplayTime.record(cachedAt))。下拉刷新后可修改。")
+                } else if !loading, !values.isEmpty {
+                    Text("更改开关后自动保存。未返回的项目无法修改。")
+                }
             }
             ForEach(sections, id: \.self) { sec in
                 Section(sec) {
                     ForEach(items.filter { $0.section == sec }, id: \.key) { item in
-                        Toggle(item.title, systemImage: "bell", isOn: Binding(
-                            get: { values[item.key] ?? false },
-                            set: { values[item.key] = $0; Task { await save() } }
-                        ))
-                        .disabled(cachedAt != nil || loading || busy || values[item.key] == nil)
+                        if let value = values[item.key] {
+                            Toggle(item.title, isOn: Binding(
+                                get: { values[item.key] ?? value },
+                                set: { values[item.key] = $0; Task { await save() } }
+                            ))
+                            .frame(minHeight: 44)
+                            .disabled(cachedAt != nil || loading || busy)
+                        } else {
+                            DSInfoRow(item.title, value: loading ? "读取中…" : "未返回", symbol: "bell.slash")
+                        }
                     }
                 }
             }
@@ -67,16 +78,45 @@ struct NotificationSettingsView: View {
                             message = "服务器已登记，尚未验证推送送达"
                         } catch { message = "推送登记失败，请稍后重试。" }
                     }
-                }.disabled(loading || busy)
-            }
-            if let message {
-                Section { Text(message).font(.caption).foregroundStyle(.secondary) }
+                }
+                .disabled(loading || busy)
+            } footer: {
+                Text("登记本机用于接收推送，实际送达还取决于系统通知权限和网络状态。")
             }
             KiaPageReadings(vehicle, .notifications)
         }
         .navigationTitle("提醒设置")
         .navigationBarTitleDisplayMode(.inline)
-        .overlay { if loading { ProgressView() } }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom) {
+            if loading || busy || message != nil {
+                HStack(spacing: DSSpacing.sm) {
+                    if loading || busy {
+                        ProgressView()
+                        Text(loading ? "正在读取提醒设置…" : "正在提交…")
+                    } else if let message {
+                        Text(message).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button { self.message = nil } label: {
+                            Image(systemName: "xmark.circle")
+                                .font(.body)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("关闭提示")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(DSColor.textPrimary)
+                .padding(.horizontal, DSSpacing.md)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(.regularMaterial)
+            }
+        }
+        .onChange(of: message) { _, value in
+            if let value { AccessibilityNotification.Announcement(value).post() }
+        }
         .refreshable { await load() }
         .manualCloudRead("提醒设置", restore: {
             guard let saved = vehicle.offlinePages.load("alerts", as: [String: Bool].self) else { return false }

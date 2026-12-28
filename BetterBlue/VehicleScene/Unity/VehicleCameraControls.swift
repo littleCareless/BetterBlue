@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct VehicleCameraFraming: Equatable {
-    static let home = VehicleCameraFraming(zoom: 1.39, offset: CGPoint(x: 0, y: 0.06))
+    static let home = VehicleCameraFraming(yaw: -0.28, zoom: 1.39, offset: CGPoint(x: 0, y: 0.06))
     var yaw: Float = 0
     var zoom: CGFloat = 1
     var offset: CGPoint = .zero
@@ -95,7 +95,9 @@ struct VehicleCameraTouchLayer: UIViewRepresentable {
         }
 
         @objc func reset(_ gesture: UITapGestureRecognizer) {
+            guard framing.wrappedValue != resetFraming else { return }
             framing.wrappedValue = resetFraming
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         }
     }
 }

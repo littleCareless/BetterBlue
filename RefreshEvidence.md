@@ -1,13 +1,16 @@
 # 中国区起亚车况刷新
 
-依据 CODEX_STATUS_REFRESH_LOGIC.md:333–339、368。以下为源码核对，策略脚本及构建通过，未发真车请求。
+以下是中国区起亚的手机车况策略。验证使用本地样本和内存车库，不需要连接车辆。
 
-- BetterBlue/Views/MainView.swift:241–243 已传递首次激活及场景变化。BetterBlue/Models/VehicleRefreshCoordinator.swift:24–44、86–108 首次激活只登记，真正从后台返回时最多判断一次，短暂失焦不重置。优先用最近成功读取时间，旧缓存回退到 lastUpdated 或 syncDate。无缓存或无时间仅允许手动刷新。恰好 600 秒和未来时间均不自动读。
-- BetterBlue/Models/VehicleRefreshCoordinator.swift:122、137、158、172–179、207–210 排除页面、换车、周期、命令完成、网络恢复、系统和手表请求。前台自动请求只读云端且仅尝试一次，手动请求保留调用方的 cached 选择。其他市场沿用原调度。
-- BetterBlue/Models/Vehicle.swift:341–343 中国区不进入命令确认轮询。
-- BetterBlueWatch Watch App/WatchVehicleView.swift:161、210、253 阻止自动请求，保留手动刷新云端快照。303、326 行在受理后直接返回。
-- BetterBlue/Utility/LiveActivityManager.swift:292、309、405、439 拦截后台唤醒、调试活动、命令活动和循环读取。
-- Scripts/test-china-refresh.sh:1 可用 bash Scripts/test-china-refresh.sh 独立检查生产策略的时间边界、前台生命周期和请求类型。
+- `VehicleRefreshCoordinator.ChinaRefreshPolicy.allows` 只放行前台的 `manualRefresh`。冷启动、回前台、换页、换车、网络恢复、计时器、命令完成和系统回调都不会触发这条车况读取路径。其他市场沿用原调度。
+- `isStale` 以最近成功读取时间为准，旧记录回退到 `lastUpdated` 或 `syncDate`。超过 600 秒会提示数据可能过期。无论缓存多旧都不会通过此判据发起请求。
+- 首页下拉展开快捷控制，不刷新车辆。点首页的刷新按钮、在车况页下拉或点刷新按钮、在「车辆管理」中下拉，均属于用户发起的车况读取。车辆管理的「刷新车辆档案」按钮单独更新档案，下拉时还会请求车况。`VehicleRefreshCoordinator.refresh` 对中国区使用 `cached: false`，`BBAccount.fetchVehicleStatus` 调用 `KiaChinaAPIClient.refreshChinaVehicle`，同时尝试读取车况和位置。**手动刷新可能唤醒车辆，离线验收时不要用真实账号操作。**
+- 地图的「刷新位置」单独查询位置。回包必须仍对应同一账号、登录身份和车辆，较早的结果不能覆盖较新的坐标。天气沿用所选车辆的缓存，首页手动刷新成功并采纳车况后才能触发天气更新。优先使用允许访问的手机位置，再回退到已有车辆坐标。切车时不主动查询天气。
+- 新建模拟账号直接保存本地车辆，不调用官方登录完成后的车辆绑定查询。切换前核对模拟品牌、账号、车辆及双向归属。恢复显示已隐藏车辆只更新本地列表。普通模拟车与其他账号共用应用设置，地图底图可联网。完全隔离测试使用 [Debug 内存车库](docs/K5OfflineReview.md)。
+- 打开「12 V 蓄电池」、选择本地报告、搜索或切换报告分类只读取已有数据。车机样本不参与车辆状态合并、控制授权和放电保护判定。
+- 中国区控车受理后不进入车况确认轮询。已有的预约和指令回执处理与车况读取分开。手表和快捷指令仍保留用户主动触发的单次云端快照读取。失败不会降级为唤醒车辆。小组件时间线读取已保存的摘要，重绘和切换按钮本身不发车况请求。
+- `LiveActivityManager.swift` 拦截中国区后台唤醒、调试活动、命令活动和循环读取。数字钥匙页初次加载只查钥匙管理列表，手动刷新时才查钥匙车况。
 
-- BetterBlue/Models/VehicleRefreshCoordinator.swift:217、BetterBlue/Models/Account.swift:962–971、BetterBlueKit/Sources/BetterBlueKit/API/KiaChina/KiaChinaAPIClient.swift:1158–1189 对前台被动读取禁止会话及设备恢复后重试。KiaChinaRefreshTests.swift:31–39 验证 4002 仅一次请求。
-- Widget/VehicleAppIntents.swift:148–163 保留用户明确触发的快捷指令刷新。BetterBlue/Views/DigitalKeyView.swift:158–173 初次加载仅查钥匙管理列表，手动刷新时才查钥匙车况。
+## 离线检查
+
+`bash Scripts/test-china-refresh.sh` 检查前台生命周期、600 秒边界、账号与模拟入口。`KiaChinaRefreshTests` 使用本地响应验证设备错误 4002、缓存、后台取消及保护提示。另用 `test-home-selection.sh`、`test-climate-deeplink.sh`、`test-widget-selection.sh`、`test-vehicle-ownership.sh` 核对异步选车、旧链接、手表和小组件接收回包时的归属检查。

@@ -170,16 +170,34 @@ private final class SimulatorSyncStore: SyncStore {
     }
 }
 
+/// The review garage must never inherit a real plate, custom controls or theme.
+/// Use one private suite so SwiftUI and imperative reads see the same changes.
+@MainActor
+enum AppPreferences {
+    static let local: UserDefaults = {
+        guard BBAccount.offlineReview else { return .standard }
+        let suite = (Bundle.main.bundleIdentifier ?? "BetterBlue") + ".OfflineK5Review"
+        guard let isolated = UserDefaults(suiteName: suite) else {
+            preconditionFailure("无法创建离线演示偏好设置")
+        }
+        isolated.removePersistentDomain(forName: suite)
+        return isolated
+    }()
+
+    static var widgetStore: UserDefaults {
+        if BBAccount.offlineReview { return local }
+        return UserDefaults(suiteName: AppIdentifiers.appGroup) ?? .standard
+    }
+}
+
 @MainActor @Observable
 class AppSettings {
     static let shared = AppSettings()
 
     // App Group 在免费个人团队签名下拿不到 entitlement，`UserDefaults(suiteName:)`
     // 会返回 nil。这里降级到 standard，避免启动即崩溃。
-    private let userDefaults = UserDefaults(suiteName: AppIdentifiers.appGroup)
-        ?? UserDefaults.standard
-    private let syncStore: SyncStore
-    private let isSimulator: Bool
+    private let userDefaults = AppPreferences.widgetStore
+    private let syncStore: (any SyncStore)?
     private let distanceUnitKey = "DistanceUnit"
     private let temperatureUnitKey = "TemperatureUnit"
     private let efficiencyUnitKey = "EfficiencyUnit"
@@ -191,9 +209,9 @@ class AppSettings {
     var preferredDistanceUnit: Distance.Units {
         didSet {
             // Write to both sync store (for cross-device sync) and UserDefaults (for widgets)
-            syncStore.setString(preferredDistanceUnit.rawValue, forKey: distanceUnitKey)
+            syncStore?.setString(preferredDistanceUnit.rawValue, forKey: distanceUnitKey)
             userDefaults.set(preferredDistanceUnit.rawValue, forKey: distanceUnitKey)
-            syncStore.performSync()
+            syncStore?.performSync()
             refreshWidgetsAndLiveActivities()
         }
     }
@@ -201,9 +219,9 @@ class AppSettings {
     var preferredTemperatureUnit: Temperature.Units {
         didSet {
             // Write to both sync store (for cross-device sync) and UserDefaults (for widgets)
-            syncStore.setString(preferredTemperatureUnit.rawValue, forKey: temperatureUnitKey)
+            syncStore?.setString(preferredTemperatureUnit.rawValue, forKey: temperatureUnitKey)
             userDefaults.set(preferredTemperatureUnit.rawValue, forKey: temperatureUnitKey)
-            syncStore.performSync()
+            syncStore?.performSync()
             refreshWidgetsAndLiveActivities()
         }
     }
@@ -213,9 +231,9 @@ class AppSettings {
     private var efficiencyUnitChoice: EfficiencyUnit? {
         didSet {
             guard let efficiencyUnitChoice else { return }
-            syncStore.setString(efficiencyUnitChoice.rawValue, forKey: efficiencyUnitKey)
+            syncStore?.setString(efficiencyUnitChoice.rawValue, forKey: efficiencyUnitKey)
             userDefaults.set(efficiencyUnitChoice.rawValue, forKey: efficiencyUnitKey)
-            syncStore.performSync()
+            syncStore?.performSync()
         }
     }
 
@@ -253,6 +271,7 @@ class AppSettings {
     // methods) are explicitly NOT on the main actor. The enclosing
     // type is @MainActor for the Observable property storage.
     nonisolated static func liveDistanceUnit() -> Distance.Units {
+        guard !BBAccount.offlineReview else { return .kilometers }
         guard let defaults = UserDefaults(suiteName: appGroupSuiteName),
               let raw = defaults.string(forKey: distanceUnitKey),
               let unit = Distance.Units(rawValue: raw) else {
@@ -262,6 +281,7 @@ class AppSettings {
     }
 
     nonisolated static func liveTemperatureUnit() -> Temperature.Units {
+        guard !BBAccount.offlineReview else { return .celsius }
         guard let defaults = UserDefaults(suiteName: appGroupSuiteName),
               let raw = defaults.string(forKey: temperatureUnitKey),
               let unit = Temperature.Units(rawValue: raw) else {
@@ -273,18 +293,20 @@ class AppSettings {
     nonisolated private static let watchComplicationVINKey = "WatchComplicationVIN"
     nonisolated private static let watchComplicationColorKey = "WatchComplicationColor"
 
-    /// VIN the watch complication shows; nil/absent = first visible
-    /// vehicle. Live read — the complication runs in its own process.
-    nonisolated static func liveWatchComplicationVIN() -> String? {
+    /// New pins contain local owner and vehicle UUIDs. Keep the existing key
+    /// to recognize a previous VIN selection without writing any new VINs.
+    nonisolated static func liveWatchComplicationSelection() -> String? {
+        guard !BBAccount.offlineReview else { return nil }
         guard let defaults = UserDefaults(suiteName: appGroupSuiteName),
-              let vin = defaults.string(forKey: watchComplicationVINKey),
-              !vin.isEmpty else {
+              let value = defaults.string(forKey: watchComplicationVINKey),
+              !value.isEmpty else {
             return nil
         }
-        return vin
+        return value
     }
 
     nonisolated static func liveWatchComplicationColor() -> WatchComplicationColor {
+        guard !BBAccount.offlineReview else { return .automatic }
         guard let defaults = UserDefaults(suiteName: appGroupSuiteName),
               let raw = defaults.string(forKey: watchComplicationColorKey),
               let color = WatchComplicationColor(rawValue: raw) else {
@@ -293,14 +315,14 @@ class AppSettings {
         return color
     }
 
-    /// Which vehicle the watch complication tracks (VIN; nil = first
+    /// Which vehicle the watch complication tracks (nil = first
     /// visible vehicle). Watch-local: written by the watch app's
     /// settings into the watch's own app-group defaults — deliberately
     /// NOT synced across devices, since it only means anything to the
     /// complication on this watch.
-    var watchComplicationVIN: String? {
+    var watchComplicationSelection: String? {
         didSet {
-            userDefaults.set(watchComplicationVIN, forKey: Self.watchComplicationVINKey)
+            userDefaults.set(watchComplicationSelection, forKey: Self.watchComplicationVINKey)
             refreshWidgetsAndLiveActivities()
         }
     }
@@ -315,7 +337,7 @@ class AppSettings {
     var notificationsEnabled: Bool {
         didSet {
             userDefaults.set(notificationsEnabled, forKey: notificationsEnabledKey)
-            if notificationsEnabled {
+            if notificationsEnabled && !BBAccount.offlineReview {
                 #if canImport(UserNotifications)
                     Task {
                         await requestNotificationPermission()
@@ -344,13 +366,15 @@ class AppSettings {
     }
 
     private init() {
-        #if targetEnvironment(simulator)
-            isSimulator = true
+        if BBAccount.offlineReview {
+            syncStore = nil
+        } else {
+            #if targetEnvironment(simulator)
             syncStore = SimulatorSyncStore()
-        #else
-            isSimulator = false
+            #else
             syncStore = NSUbiquitousKeyValueStore.default
-        #endif
+            #endif
+        }
 
         // Read App Group UserDefaults FIRST, iCloud second. The
         // widget extension is a separate process from the main app,
@@ -364,17 +388,17 @@ class AppSettings {
         // but UserDefaults is the source of truth for "what this
         // device's main app last saved."
         let savedDistanceUnit = userDefaults.string(forKey: distanceUnitKey)
-            ?? syncStore.string(forKey: distanceUnitKey)
-            ?? Distance.Units.miles.rawValue
+            ?? syncStore?.string(forKey: distanceUnitKey)
+            ?? (BBAccount.offlineReview ? Distance.Units.kilometers : .miles).rawValue
         preferredDistanceUnit = Distance.Units(rawValue: savedDistanceUnit) ?? .miles
 
         let savedTemperatureUnit = userDefaults.string(forKey: temperatureUnitKey)
-            ?? syncStore.string(forKey: temperatureUnitKey)
-            ?? Temperature.Units.fahrenheit.rawValue
+            ?? syncStore?.string(forKey: temperatureUnitKey)
+            ?? (BBAccount.offlineReview ? Temperature.Units.celsius : .fahrenheit).rawValue
         preferredTemperatureUnit = Temperature.Units(rawValue: savedTemperatureUnit) ?? .fahrenheit
 
         efficiencyUnitChoice = (userDefaults.string(forKey: efficiencyUnitKey)
-            ?? syncStore.string(forKey: efficiencyUnitKey))
+            ?? syncStore?.string(forKey: efficiencyUnitKey))
             .flatMap(EfficiencyUnit.init(rawValue:))
 
         notificationsEnabled = userDefaults.bool(forKey: notificationsEnabledKey)
@@ -383,7 +407,7 @@ class AppSettings {
         widgetRefreshInterval = WidgetRefreshInterval(rawValue: savedRefreshInterval) ?? .fourHours
 
         let savedComplicationVIN = userDefaults.string(forKey: Self.watchComplicationVINKey)
-        watchComplicationVIN = (savedComplicationVIN?.isEmpty ?? true) ? nil : savedComplicationVIN
+        watchComplicationSelection = (savedComplicationVIN?.isEmpty ?? true) ? nil : savedComplicationVIN
         watchComplicationColor = WatchComplicationColor(
             rawValue: userDefaults.string(forKey: Self.watchComplicationColorKey) ?? ""
         ) ?? .automatic
@@ -402,6 +426,7 @@ class AppSettings {
         liveActivitiesEnabled = userDefaults.bool(forKey: liveActivitiesEnabledKey)
 
         // Start sync store and listen for changes from other devices
+        guard let syncStore else { return }
         syncStore.performSync()
 
         #if !targetEnvironment(simulator)
@@ -426,6 +451,7 @@ class AppSettings {
     }
 
     private func handleiCloudChange(changeReason: Int, changedKeys: [String]) {
+        guard let syncStore else { return }
         BBLogger.info(.app, "iCloud settings changed externally (reason: \(changeReason)): \(changedKeys)")
 
         // Update stored properties from iCloud values. The didSet
@@ -459,8 +485,11 @@ class AppSettings {
     }
 
     private func requestNotificationPermission() async {
+        #if DEBUG
         // 调试参数：跳过通知授权弹窗（UI 自动化验证用）
-        guard !ProcessInfo.processInfo.arguments.contains("-SkipNotificationPrompt") else { return }
+        let args = ProcessInfo.processInfo.arguments
+        guard !args.contains("-SkipNotificationPrompt"), !args.contains("-OfflineK5Review") else { return }
+        #endif
         #if canImport(UserNotifications)
             do {
                 let granted = try await UNUserNotificationCenter.current()
@@ -483,7 +512,8 @@ class AppSettings {
     }
 
     private func refreshWidgetsAndLiveActivities() {
-        
+        guard !BBAccount.offlineReview else { return }
+
         // Refresh all widgets to pick up the new unit settings
         BBLogger.info(.app, "Refreshing widget and live activities")
         WidgetCenter.shared.reloadAllTimelines()

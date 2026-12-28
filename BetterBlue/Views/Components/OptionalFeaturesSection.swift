@@ -56,7 +56,8 @@ struct OptionalFeaturesSection: View {
                     Spacer()
                     OptionalFeaturesInfoButton(
                         includesSurroundView: showsSurroundViewToggle,
-                        includesClimate: showsClimateToggles
+                        includesClimate: showsClimateToggles,
+                        simulated: bbVehicle.account?.brandEnum == .fake
                     )
                 }
             }
@@ -80,7 +81,7 @@ struct SurroundViewToggle: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
-        Toggle("环视影像", systemImage: "camera", isOn: Binding(
+        Toggle(bbVehicle.account?.brandEnum == .fake ? "模拟环视影像" : "环视影像", systemImage: "camera", isOn: Binding(
             get: { bbVehicle.surroundViewEnabled },
             set: { newValue in
                 bbVehicle.surroundViewOverride = newValue
@@ -96,6 +97,7 @@ struct SurroundViewToggle: View {
 struct OptionalFeaturesInfoButton: View {
     var includesSurroundView: Bool
     var includesClimate: Bool
+    let simulated: Bool
 
     @State private var showingInfo = false
 
@@ -107,14 +109,16 @@ struct OptionalFeaturesInfoButton: View {
                 .foregroundStyle(DSColor.accent)
                 .expandedTapTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
+        .accessibilityLabel("查看可选功能说明")
         // `textCase(nil)` so SwiftUI doesn't try to uppercase the
         // SF Symbol when it lives inside a Form section header.
         .textCase(nil)
         .sheet(isPresented: $showingInfo) {
             OptionalFeaturesInfoSheet(
                 includesSurroundView: includesSurroundView,
-                includesClimate: includesClimate
+                includesClimate: includesClimate,
+                simulated: simulated
             )
         }
     }
@@ -125,6 +129,7 @@ struct OptionalFeaturesInfoButton: View {
 struct OptionalFeaturesInfoSheet: View {
     var includesSurroundView: Bool
     var includesClimate: Bool
+    let simulated: Bool
 
     @Environment(\.dismiss) private var dismiss
 
@@ -134,25 +139,31 @@ struct OptionalFeaturesInfoSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     SettingDescription(
                         title: "功能显示设置",
-                        text: "应用根据车辆上报的配置决定显示哪些控制项。如果与实车不符，可以手动调整。更改后会保留你的选择，不会改变车辆硬件。"
+                        text: simulated
+                            ? "这些开关只控制本机上这辆模拟车的功能显示，不会向实车发送指令。"
+                            : "应用根据车辆上报的配置决定显示哪些控制项。如果与实车不符，可以手动调整。更改后会保留你的选择，不会改变车辆硬件。"
                     )
 
                     if includesSurroundView {
                         SettingDescription(
-                            title: "环视影像",
-                            text: "显示车辆摄像头上传的全景影像。车辆没有配备环视摄像头时，可关闭此项。"
+                            title: simulated ? "模拟环视影像" : "环视影像",
+                            text: simulated
+                                ? "显示本地示例影像，不会调用实车摄像头。"
+                                : "显示车辆摄像头上传的全景影像。车辆没有配备环视摄像头时，可关闭此项。"
                         )
                     }
 
                     if includesClimate {
                         SettingDescription(
                             title: "座椅加热与通风",
-                            text: "在空调设置中显示座椅控制项。可调座位和档位取决于车辆配置。"
+                            text: simulated ? "在模拟空调设置中显示座椅控制项。" : "在空调设置中显示座椅控制项。可调座位和档位取决于车辆配置。"
                         )
 
                         SettingDescription(
                             title: "空调运行时长",
-                            text: "在空调设置中显示运行时长。车辆支持时，可选择远程启动后空调运行多少分钟。"
+                            text: simulated
+                                ? "模拟空调的运行时长仅供预览，启动后需手动停止。"
+                                : "在空调设置中显示运行时长。车辆支持时，可选择远程启动后空调运行多少分钟。"
                         )
                     }
                 }

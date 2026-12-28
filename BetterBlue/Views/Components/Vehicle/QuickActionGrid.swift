@@ -49,13 +49,13 @@ struct QuickActionGrid: View {
             } primaryAction: {
                 action.action()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DSPressStyle(scale: 0.94))
             .disabled(!action.isEnabled || action.isBusy)
         } else {
             Button(action: action.action) {
                 label(action)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DSPressStyle(scale: 0.94))
             .disabled(!action.isEnabled || action.isBusy)
         }
     }

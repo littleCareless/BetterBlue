@@ -41,7 +41,7 @@ struct KiaPageReadings: View {
                 }
             } else if page == .weather {
                 if loadedKey == key {
-                    Text(WeatherManager.shared.badgeText ?? "暂无天气记录，请手动刷新首页。")
+                    Text(WeatherManager.shared.badgeText(account: account, registration: registration) ?? "暂无天气记录，请手动刷新首页。")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else { ProgressView() }
             } else if page == .location {
@@ -56,6 +56,11 @@ struct KiaPageReadings: View {
         .environment(\.defaultMinListRowHeight, 0)
         .privacySensitive()
         .task(id: key) {
+            guard !BetterBlueApp.offlineReview else {
+                snapshot = nil
+                loadedKey = key
+                return
+            }
             let id = account
             let descriptor = FetchDescriptor<BBHTTPLog>(predicate: #Predicate { $0.log.accountId == id },
                 sortBy: [SortDescriptor(\BBHTTPLog.log.timestamp, order: .reverse)])

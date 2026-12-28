@@ -31,8 +31,13 @@ private struct RemoteProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: LockScreenConfiguration, in context: Context) async -> RemoteEntry {
         let cars = (try? await VehicleQuery().suggestedEntities()) ?? []
-        let car = cars.first { $0.id == configuration.vehicle?.id && $0.fuelType == .gas }
-        return RemoteEntry(car: car, action: configuration.action, scene: configuration.action == .climate ? configuration.scene : nil)
+        guard let car = configuration.vehicle?.current(in: cars), car.fuelType == .gas, car.isSimulated != true else {
+            return RemoteEntry(car: nil, action: configuration.action, scene: nil)
+        }
+        let scene = configuration.action == .climate ? configuration.scene : nil
+        return RemoteEntry(car: car, action: configuration.action, scene: scene.flatMap {
+            car.accepts($0, in: cars) ? $0 : nil
+        })
     }
 
     func timeline(for configuration: LockScreenConfiguration, in context: Context) async -> Timeline<RemoteEntry> {
@@ -53,25 +58,14 @@ struct K5LockScreenWidget: Widget {
         AppIntentConfiguration(kind: "K5LockScreenRemote", intent: LockScreenConfiguration.self,
                                provider: RemoteProvider()) { entry in
             Group {
-                if let car = entry.car {
-                    Button(intent: K5WidgetRemoteIntent(vehicle: car, action: entry.action, scene: entry.scene)) {
-                        Label(entry.scene?.presetName ?? entry.action.label, systemImage: entry.scene?.presetIcon ?? entry.action.symbol)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .topTrailing) {
-                        if entry.presence == .stale || entry.presence == .offline {
-                            Image(systemName: "clock.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    .accessibilityLabel("\(car.displayName)，\(entry.scene?.presetName ?? entry.action.label)\(entry.presence == .live || entry.presence == .unknown ? "" : "，数据已过期")")
+                if let car = entry.car, entry.action != .climate || entry.scene != nil {
+                    RemoteButton(entry: entry, car: car)
                 } else {
-                    Label("请选择车辆", systemImage: "car")
+                    Label(entry.car == nil ? "请选择车辆" : "请重选场景", systemImage: "car")
+                        .font(.caption)
+                        .minimumScaleFactor(0.75)
                 }
             }
-            .modifier(RemoteLabelStyle())
             .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("锁屏遥控")
@@ -80,18 +74,69 @@ struct K5LockScreenWidget: Widget {
     }
 }
 
-private struct RemoteLabelStyle: ViewModifier {
-    @Environment(\.widgetFamily) var family
-    func body(content: Content) -> some View {
-        if family == .accessoryCircular {
-            content.labelStyle(.iconOnly).font(.title2)
-        } else {
-            content.labelStyle(.titleAndIcon).font(.headline)
+private struct RemoteButton: View {
+    let entry: RemoteEntry
+    let car: VehicleEntity
+    @Environment(\.widgetFamily) private var family
+
+    private var title: String {
+        entry.scene.map { "启动" + $0.presetName } ?? entry.action.label
+    }
+
+    var body: some View {
+        let warning = entry.presence.widgetWarning
+        Button(intent: K5WidgetRemoteIntent(vehicle: car, action: entry.action, scene: entry.scene)) {
+            if family == .accessoryCircular {
+                VStack(spacing: 2) {
+                    Image(systemName: entry.scene?.presetIcon ?? entry.action.symbol)
+                        .font(.body)
+                    Text(entry.action.shortTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    if warning != nil { Image(systemName: "clock.fill").font(.caption2) }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: entry.scene?.presetIcon ?? entry.action.symbol).font(.title3)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.headline)
+                        Text(car.displayName).font(.caption)
+                        if let warning { Text(warning).font(.caption2) }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
         }
+        .buttonStyle(.plain)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .accessibilityLabel([car.displayName, title, warning].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityHint([K5RemoteAction.engine, .climate, .heat, .cool].contains(entry.action)
+            ? "验证身份并确认后远程启动发动机" : "验证身份后直接发送遥控请求")
     }
 }
 
 private extension K5RemoteAction {
+    var shortTitle: String {
+        switch self {
+        case .lock: "上锁"
+        case .unlock: "解锁"
+        case .engine: "启动"
+        case .climate: "启动"
+        case .stop: "熄火"
+        case .horn: "鸣笛"
+        case .light: "闪灯"
+        case .lowBeam: "鸣笛"
+        case .cool: "降温"
+        case .heat: "升温"
+        case .windowOpen: "开窗"
+        case .windowClose: "关窗"
+        case .trunk: "解锁"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .lock: "lock.fill"
@@ -104,8 +149,8 @@ private extension K5RemoteAction {
         case .lowBeam: "headlight.low.beam"
         case .cool: "snowflake"
         case .heat: "sun.max.fill"
-        case .windowOpen: "car.window.right"
-        case .windowClose: "car.window.right"
+        case .windowOpen: "arrow.down.square"
+        case .windowClose: "arrow.up.square"
         case .trunk: "car.side.rear.open"
         }
     }

@@ -22,6 +22,7 @@ final class ProfileAvatarCache {
 
     func localImage(for accountId: UUID) -> UIImage? {
         if let image = localOverrides[accountId] { return image }
+        guard !BetterBlueApp.offlineReview else { return nil }
         let url = Self.localFileURL(for: accountId)
         let legacy = url.deletingPathExtension().appendingPathExtension("jpg")
         guard let data = (try? Data(contentsOf: url)) ?? (try? Data(contentsOf: legacy)),
@@ -33,15 +34,19 @@ final class ProfileAvatarCache {
     }
 
     func saveLocalImage(_ data: Data, for accountId: UUID) throws {
-        let url = Self.localFileURL(for: accountId)
         guard let image = Self.decode(data) else { throw KiaUserCenterError.invalidImageData }
+        if BetterBlueApp.offlineReview {
+            localOverrides[accountId] = image
+            return
+        }
+        let url = Self.localFileURL(for: accountId)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         localOverrides[accountId] = image
     }
 
-    func clearAll() {
-        localOverrides.removeAll()
+    func clear(for accountId: UUID) {
+        localOverrides.removeValue(forKey: accountId)
     }
 
     static func decode(_ data: Data?) -> UIImage? {
@@ -62,6 +67,68 @@ final class ProfileAvatarCache {
     }
 }
 
+@MainActor
+extension BBAccount {
+    var simulationNumber: String { String(id.uuidString.prefix(8)) }
+
+    var removalActionTitle: String { isSimulatedAccount ? "移除模拟账号" : "退出登录" }
+
+    var simulationRemovalMessage: String {
+        BBAccount.offlineReview
+            ? "仅从本次隔离预览移除模拟账号 \(simulationNumber) 和关联的模拟车辆。"
+            : "仅从本地车库移除模拟账号 \(simulationNumber) 和关联的模拟车辆，不影响真实账号或车辆。"
+    }
+
+    func clearProfileSession() {
+        ProfileAvatarCache.shared.clear(for: id)
+        guard !BetterBlueApp.offlineReview, !isSimulatedAccount else { return }
+        for car in safeVehicles where car.accountId == id && car.account === self {
+            CommandCompletionWatcher.cancel(vehicle: car)
+        }
+        if canUseChinaServices { UserCenterIdentity.clearCache(accountId: id) }
+    }
+}
+
+struct AccountRemovalSection: View {
+    let account: BBAccount
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingLogout = false
+    @State private var isLoggingOut = false
+
+    var body: some View {
+        Section {
+            Button(role: .destructive) { confirmingLogout = true } label: {
+                HStack {
+                    Text(account.removalActionTitle)
+                    if isLoggingOut { ProgressView() }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .disabled(isLoggingOut)
+        }
+        .confirmationDialog(account.isSimulatedAccount ? "移除模拟账号？" : "退出当前账号？",
+                            isPresented: $confirmingLogout, titleVisibility: .visible) {
+            Button(account.removalActionTitle, role: .destructive) {
+                Task { await performLogout() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(account.isSimulatedAccount
+                 ? account.simulationRemovalMessage
+                 : "将退出当前账号，并清除本机凭据、缓存头像及关联车辆。")
+        }
+    }
+
+    private func performLogout() async {
+        isLoggingOut = true
+        account.clearProfileSession()
+        await BBAccount.logoutAndRemoveAccount(account, modelContext: modelContext)
+        isLoggingOut = false
+        dismiss()
+    }
+}
+
 struct PersonalInfoView: View {
     let account: BBAccount
     @Binding var avatar: UIImage?
@@ -69,6 +136,7 @@ struct PersonalInfoView: View {
     let refreshAvatar: () async -> Void
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var userProfile: KiaUserProfile?
     @State private var profileDate: Date?
     @State private var isLoadingProfile = false
@@ -85,24 +153,43 @@ struct PersonalInfoView: View {
     var body: some View {
         DSList {
             avatarSection
-            identitySection
-            KiaPageReadings(account: account.id, page: .identity)
+            if account.isSimulatedAccount {
+                Section("个人资料") {
+                    infoRow("模拟账号", value: account.simulationNumber)
+                }
+            } else {
+                identitySection
+                if account.canUseChinaServices { KiaPageReadings(account: account.id, page: .identity) }
+            }
             accountLinksSection
+            AccountRemovalSection(account: account)
+                .id(account.id)
         }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
         .navigationTitle("个人信息")
         .task(id: account.id) {
+            userProfile = nil
+            profileDate = nil
+            guard account.canUseChinaServices else { return }
             let entry = KiaPageCache(account: account.id).load("identity", as: KiaUserProfile.self)
             userProfile = entry?.value
             profileDate = entry?.date
         }
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
+            guard account.canUseChinaServices else { return }
             if !isUpdatingAvatar { await refreshAvatar() }
             await loadUserProfile()
         }
         .toolbar {
-            Button("刷新资料", systemImage: "arrow.clockwise") { Task { await loadUserProfile() } }
-                .disabled(isLoadingProfile)
+            if account.canUseChinaServices {
+                Button("刷新资料", systemImage: "arrow.clockwise") { Task { await loadUserProfile() } }
+                    .disabled(isLoadingProfile)
+            }
+        }
+        .onChange(of: avatarMessage) { _, value in
+            if let value { AccessibilityNotification.Announcement(value).post() }
         }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
@@ -111,9 +198,12 @@ struct PersonalInfoView: View {
     }
 
     private var avatarSection: some View {
-        let title = avatar == nil ? "上传头像" : "更换头像"
+        let title = avatar == nil ? (account.isSimulatedAccount ? "选择头像" : "上传头像") : "更换头像"
         return Section {
-            HStack(spacing: 16) {
+            let layout = typeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.sm))
+                : AnyLayout(HStackLayout(spacing: DSSpacing.md))
+            layout {
                 Group {
                     if let avatar {
                         Image(uiImage: avatar)
@@ -128,24 +218,26 @@ struct PersonalInfoView: View {
                 .frame(width: 68, height: 68)
                 .background(DSColor.accentSoft)
                 .clipShape(Circle())
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(userProfile?.displayName ?? UserCenterIdentity.cachedDisplayName(accountId: account.id) ?? maskedText(account.username))
+                    Text(account.isSimulatedAccount
+                         ? "模拟车主"
+                         : (userProfile?.displayName ?? UserCenterIdentity.ownerName(for: account) ?? "车联网账号"))
                         .font(.headline)
-                    HStack(spacing: 12) {
-                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                            Label(title, systemImage: "photo")
-                                .font(.subheadline.weight(.medium))
-                        }
-                        .disabled(isUpdatingAvatar)
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        Label(title, systemImage: "photo")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(isUpdatingAvatar)
+                    if isUpdatingAvatar {
+                        ProgressView("正在更新头像…")
+                            .font(.footnote)
                     }
                 }
-
-                Spacer()
-
-                if isUpdatingAvatar {
-                    ProgressView()
-                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, 6)
         } header: {
@@ -153,6 +245,8 @@ struct PersonalInfoView: View {
         } footer: {
             if let avatarMessage {
                 Text(avatarMessage)
+            } else if account.isSimulatedAccount {
+                Text(BetterBlueApp.offlineReview ? "头像仅在本次隔离预览中显示。" : "模拟头像仅保存在本机。")
             }
         }
     }
@@ -203,10 +297,7 @@ struct PersonalInfoView: View {
 
     private var accountLinksSection: some View {
         Section("账号管理") {
-            DSNavigationLink("账号与安全", systemImage: "lock.shield") {
-                AccountInfoView(account: account)
-            }
-            DSNavigationLink("切换或添加账号", systemImage: "person.badge.plus") {
+            DSNavigationLink("管理或添加账号", systemImage: "person.badge.plus") {
                 SettingsView(scope: .accounts)
             }
         }
@@ -221,7 +312,7 @@ struct PersonalInfoView: View {
     }
 
     private func loadUserProfile() async {
-        guard account.regionEnum == .china, account.brandEnum == .kia else { return }
+        guard account.canUseChinaServices else { return }
         isLoadingProfile = true
         profileNotice = nil
         defer { isLoadingProfile = false }
@@ -260,8 +351,12 @@ struct PersonalInfoView: View {
             return
         }
         avatar = image
-        guard account.regionEnum == .china, account.brandEnum == .kia else {
-            avatarMessage = "已更新本地头像。"
+        if BetterBlueApp.offlineReview {
+            avatarMessage = "头像仅在本次隔离预览中显示。"
+            return
+        }
+        guard account.canUseChinaServices else {
+            avatarMessage = account.isSimulatedAccount ? "模拟头像已保存到本机。" : "已更新本地头像。"
             return
         }
         do {

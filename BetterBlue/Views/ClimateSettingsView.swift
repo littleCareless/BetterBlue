@@ -21,9 +21,12 @@ struct ClimateSettingsContent: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query private var allClimatePresets: [ClimatePreset]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var confirmingDeletion = false
     @State private var editingName = false
     @State private var editingClimate = false
     @State private var newName = ""
+    @State private var saveFailure: String?
 
     private var vehiclePresets: [ClimatePreset] {
         allClimatePresets.filter { $0.vehicle?.id == vehicle.id }.sorted { $0.sortOrder < $1.sortOrder }
@@ -44,54 +47,44 @@ struct ClimateSettingsContent: View {
     @ViewBuilder
     private var activeBody: some View {
         DSList {
-            if vehicle.isChinaKia {
-                SceneRunSection(vehicle: vehicle, preset: preset)
-            } else {
+            if !vehicle.isChinaKia {
                 ClimateQuickPanel(vehicle: vehicle, preset: preset)
             }
             // Preset info section with editable name and icon
             Section {
-                HStack {
+                let layout = typeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xs))
+                    : AnyLayout(HStackLayout(spacing: DSSpacing.sm))
+                layout {
                     let icon = Image(systemName: preset.iconName)
                         .font(.title2)
                         .foregroundStyle(DSColor.accent)
-                        .frame(width: 32)
-                    // The row is laid out by the bare icon; the menu
-                    // floats over it with a full-size frame. (A menu's
-                    // tap target is its label's frame, so
-                    // `expandedTapTarget()` can't grow it — and outside
-                    // that frame a tap goes to the rename button, which
-                    // answers for the whole row.)
-                    icon
-                        .hidden()
-                        .overlay {
-                            Menu {
-                                ForEach(ClimatePreset.availableIcons, id: \.icon) { option in
-                                    Button {
-                                        preset.iconName = option.icon
-                                        savePreset(preset)
-                                    } label: {
-                                        Label(option.name, systemImage: option.icon)
-                                    }
-                                }
+                        .frame(width: 44, height: 44)
+                    Menu {
+                        ForEach(ClimatePreset.availableIcons, id: \.icon) { option in
+                            Button {
+                                saveEdit { preset.iconName = option.icon }
                             } label: {
-                                icon
-                                    .frame(minWidth: TapTarget.minimumSize, minHeight: TapTarget.minimumSize)
-                                    .contentShape(Rectangle())
+                                Label(option.name, systemImage: option.icon)
                             }
                         }
+                    } label: {
+                        icon.contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("更换场景图标")
 
                     Button {
                         newName = preset.name
                         editingName = true
                     } label: {
-                        Text(preset.name)
-                            .font(.headline)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.primary)
+                        Label(preset.name == "Default" ? "默认场景" : preset.name, systemImage: "pencil")
+                            .dsText(DSTypography.headline)
+                            .frame(minHeight: 44)
                     }
+                    .buttonStyle(DSPressStyle())
+                    .accessibilityHint("编辑场景名称")
 
-                    Spacer()
+                    if typeSize < .xxLarge { Spacer(minLength: 0) }
 
                     if vehiclePresets.count > 1 {
                         Button(preset.isSelected ? "已默认" : "设为默认") {
@@ -103,8 +96,10 @@ struct ClimateSettingsContent: View {
                 }
             }
 
-            if vehicle.isChinaKia {
+            if vehicle.showsClimateScenes {
                 Section("启动设置") {
+                    Text(SceneLaunch(preset, vehicle: vehicle).options.kiaSceneSummary)
+                        .dsText(DSTypography.rowLabel)
                     Button { editingClimate = true } label: {
                         Label("编辑温度、除霜与时长", systemImage: "slider.horizontal.3")
                     }
@@ -115,11 +110,20 @@ struct ClimateSettingsContent: View {
                 }
             } else { climateControlsSection }
 
+            if vehicle.isChinaKia {
+                SceneRunSection(vehicle: vehicle, preset: preset)
+            }
+
             // Delete button (only if there are multiple presets)
             if vehiclePresets.count > 1 {
                 Section {
                     Button("删除场景", role: .destructive) {
-                        deleteCurrentPreset()
+                        confirmingDeletion = true
+                    }
+                    .confirmationDialog("删除「\(preset.name)」的本地设置？", isPresented: $confirmingDeletion,
+                                        titleVisibility: .visible) {
+                        Button("删除场景", role: .destructive) { deleteCurrentPreset() }
+                        Button("取消", role: .cancel) {}
                     }
                 }
             }
@@ -127,7 +131,11 @@ struct ClimateSettingsContent: View {
         .navigationTitle("编辑场景")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: preset.climateOptions) { _, _ in
-            savePreset(preset)
+            // The scene sheet persists its own draft. Only the legacy controls
+            // still bind directly to the SwiftData object.
+            guard !vehicle.showsClimateScenes else { return }
+            do { try modelContext.save() }
+            catch { saveFailure = "未能保存空调参数，请重试。" }
         }
         .onAppear {
             createDefaultPresetIfNeeded()
@@ -136,10 +144,19 @@ struct ClimateSettingsContent: View {
             TextField("场景名称", text: $newName)
             Button("取消", role: .cancel) {}
             Button("保存") {
-                preset.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                savePreset(preset)
+                let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !vehiclePresets.contains(where: { $0.id != preset.id && $0.name == name }) else {
+                    saveFailure = "已存在同名场景，请换一个名称。"
+                    return
+                }
+                saveEdit { preset.name = name }
             }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .alert("场景未保存", isPresented: Binding(
+            get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: { Text(saveFailure ?? "") }
     }
 
     var defrostIcon: String {
@@ -302,17 +319,18 @@ struct ClimateSettingsContent: View {
         }
 
         if vehicle.generation >= 3 || vehicle.enableSeatHeatControls {
+            let seats = typeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(spacing: 0))
+                : AnyLayout(HStackLayout(spacing: 0))
             Section("前排座椅") {
-                HStack(spacing: 0) {
+                seats {
                     SeatHeatControl(
                         level: $preset.climateOptions.frontLeftSeat,
                         cooling: $preset.climateOptions.frontLeftVentilationEnabled,
                         position: "left"
                     )
 
-                    Rectangle()
-                        .fill(DSColor.separator)
-                        .frame(width: 0.5)
+                    Divider()
 
                     SeatHeatControl(
                         level: $preset.climateOptions.frontRightSeat,
@@ -323,16 +341,14 @@ struct ClimateSettingsContent: View {
                 .listRowInsets(EdgeInsets())
             }
             Section("后排座椅") {
-                HStack(spacing: 0) {
+                seats {
                     SeatHeatControl(
                         level: $preset.climateOptions.rearLeftSeat,
                         cooling: $preset.climateOptions.rearLeftVentilationEnabled,
                         position: "left"
                     )
 
-                    Rectangle()
-                        .fill(DSColor.separator)
-                        .frame(width: 0.5)
+                    Divider()
 
                     SeatHeatControl(
                         level: $preset.climateOptions.rearRightSeat,
@@ -354,48 +370,83 @@ private struct ClimateQuickPanel: View {
     @State private var feedback = ""
     @State private var confirming = false
     @State private var action = Action.start
-    enum Action: String { case start = "启动空调", stop = "关闭", vent = "主驾通风", cool = "快速降温" }
+    enum Action: String { case start = "启动空调", stop = "关闭", vent = "主驾通风", cool = "急速降温", heat = "急速升温" }
+
+    private var simulated: Bool { vehicle.account?.brandEnum == .fake }
+
+    private var targetLabel: String {
+        let settings = preset.climateOptions
+        if simulated {
+            guard settings.climate else { return "仅发动机" }
+            if let extreme = settings.kiaExtreme { return extreme == .low ? "最低温" : "最高温" }
+        }
+        return settings.temperature.units.format(settings.temperature.value, to: .celsius)
+    }
+
+    private func title(for choice: Action) -> String {
+        if simulated && choice == .start { return "模拟启动" }
+        if simulated && choice == .stop { return "停止模拟" }
+        return choice.rawValue
+    }
 
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 14) {
-                Label("\(preset.name) · 目标温度", systemImage: "fan.fill").font(.headline)
+                Label(simulated ? "本地模拟 · \(preset.name)" : "\(preset.name) · 目标温度", systemImage: "fan.fill")
+                    .font(.headline)
                 HStack {
-                    let target = preset.climateOptions.temperature
-                    Text(target.units.format(target.value, to: .celsius)).font(.system(size: 42, weight: .bold, design: .rounded))
+                    Text(targetLabel).dsText(.largeTitle.weight(.medium).monospacedDigit(), color: DSColor.accent)
                     Spacer()
-                    Text("\(preset.climateOptions.duration) 分钟").font(.headline)
+                    if !simulated {
+                        Text("\(preset.climateOptions.duration) 分钟").font(.headline)
+                    }
                 }
-                Text(vehicle.reportedAirOn.map { $0 ? "上次上报 · 空调开启" : "上次上报 · 空调关闭" } ?? "空调状态未知").font(.caption)
+                let air = vehicle.reportedAirOn.map { $0 ? "空调开启" : "空调关闭" } ?? "空调状态未知"
+                let target = vehicle.reportedSetPoint.map { " · 设定 \($0)" } ?? ""
+                Text((simulated ? "当前模拟 · " : "上次上报 · ") + air + target).font(.caption)
+                if simulated {
+                    Text(SimulatedClimate.notice).font(.footnote).foregroundStyle(DSColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Grid {
                     GridRow { control(.start); control(.stop) }
                     GridRow {
                         control(.cool)
-                        if vehicle.generation >= 3 || vehicle.enableSeatHeatControls { control(.vent) }
+                        if simulated { control(.heat) }
+                        else if vehicle.generation >= 3 || vehicle.enableSeatHeatControls { control(.vent) }
                     }
                 }.buttonStyle(.glass).disabled(sending || vehicle.account == nil)
-                if sending { ProgressView().tint(.white) }
+                if sending { ProgressView(simulated ? "正在更新模拟状态…" : "正在提交指令…").tint(DSColor.accent) }
                 if !feedback.isEmpty { Text(feedback).font(.footnote) }
-            }.padding(18).foregroundStyle(.white).listRowInsets(EdgeInsets())
-                .listRowBackground(LinearGradient(colors: [.indigo, Color(red: 0.03, green: 0.46, blue: 0.58)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .alert(action.rawValue, isPresented: $confirming) {
-                    Button("取消", role: .cancel) {}
-                    Button("确认") { send(action) }
-                } message: {
+            }
+            .padding(.vertical, DSSpacing.xs)
+            .alert(title(for: action), isPresented: $confirming) {
+                Button("取消", role: .cancel) {}
+                Button("确认") { send(action) }
+            } message: {
+                if simulated {
+                    Text(action == .stop ? "只停止本地模拟引擎和空调。" : "只更新模拟车辆，启动后需手动停止。\n\(SimulatedClimate.startSummary(options(for: action)))")
+                } else {
                     Text(action == .stop ? "将停止 \(vehicle.displayName) 的远程启动。" : "将远程启动 \(vehicle.displayName) 并开启空调。\(action == .cool ? "本次设为 22°C。" : "")请确认车辆在室外通风处，车内无人及宠物。")
                 }
-            if vehicle.isChinaKia {
-                NavigationLink { EngineReservationView(vehicle: vehicle) } label: { Label("预约启动与出发空调", systemImage: "clock.badge.checkmark") }
             }
         }
     }
 
     private func control(_ choice: Action) -> some View {
-        Button { action = choice; confirming = true } label: { Text(choice.rawValue).frame(maxWidth: .infinity) }
+        Button { action = choice; confirming = true } label: {
+            Text(title(for: choice)).frame(maxWidth: .infinity, minHeight: TapTarget.minimumSize)
+        }
     }
 
-    private func send(_ choice: Action) {
-        guard let account = vehicle.account, !sending else { return }
+    private func options(for choice: Action) -> ClimateOptions {
+        if simulated {
+            switch choice {
+            case .cool: return KiaClimateScene.cool.options()
+            case .heat: return KiaClimateScene.heat.options()
+            default: return SimulatedClimate.options(preset.climateOptions)
+            }
+        }
         var options = preset.climateOptions
         options.climate = true
         if choice == .vent { options.frontLeftSeat = 0; options.frontLeftVentilationEnabled = true }
@@ -404,15 +455,28 @@ private struct ClimateQuickPanel: View {
             options.temperature = .init(value: 22, units: .celsius)
             options.duration = preset.climateOptions.duration
         }
+        return options
+    }
+
+    private func send(_ choice: Action) {
+        guard !sending, let selected = BBVehicle.BindingIdentity(vehicle, in: context),
+              let account = vehicle.account, !preset.isDeleted, preset.modelContext === context, preset.vehicle === vehicle,
+              !vehicle.isChinaKia, choice != .heat || simulated else { return }
+        let options = options(for: choice)
         sending = true
         feedback = ""
         Task {
             defer { sending = false }
             do {
+                guard selected.matches(vehicle, in: context) else { return }
                 let outcome: VehicleCommandOutcome
                 if choice == .stop { outcome = try await account.stopClimate(vehicle, modelContext: context) }
                 else { outcome = try await account.startClimate(vehicle, options: options, modelContext: context) }
-                if vehicle.isChinaKia { return }
+                guard selected.matches(vehicle, in: context) else { return }
+                if account.brandEnum == .fake {
+                    feedback = choice == .stop ? "模拟引擎和空调已关闭" : "已模拟启动 · \(SimulatedClimate.startSummary(options))"
+                    return
+                }
                 feedback = outcome == .confirmed ? "车辆已确认指令" : "指令已受理，等待车辆回报"
             } catch is CancellationError { return }
             catch { feedback = "操作未确认：\(error.localizedDescription)" }
@@ -433,40 +497,33 @@ extension ClimateSettingsContent {
                 vehicle: vehicle
             )
             modelContext.insert(defaultPreset)
-            try? modelContext.save()
+            do { try modelContext.save() }
+            catch {
+                modelContext.delete(defaultPreset)
+                saveFailure = "未能创建默认场景，请重试。"
+            }
         }
     }
 
     private func selectPreset(_ preset: ClimatePreset) {
-        // Deselect all presets for this vehicle
-        for other in vehiclePresets {
-            other.isSelected = false
-        }
-        // Select the chosen preset
-        preset.isSelected = true
-        try? modelContext.save()
+        do { try ClimatePresetEdit.select(preset, among: vehiclePresets, in: modelContext) }
+        catch { saveFailure = "未能更改默认场景，请重试。" }
     }
 
     private func deleteCurrentPreset() {
         guard vehiclePresets.count > 1 else { return }
 
-        // Read everything needed from the preset before deleting it.
-        let deletedID = preset.id
-        let wasSelected = preset.isSelected
-        if dismissesOnDelete { dismiss() }
-        modelContext.delete(preset)
-
-        // If we deleted the selected preset, select the first remaining one
-        if wasSelected {
-            let remainingPresets = vehiclePresets.filter { $0.id != deletedID }
-            remainingPresets.first?.isSelected = true
+        do {
+            try ClimatePresetEdit.remove(preset, from: vehiclePresets, in: modelContext)
+            if dismissesOnDelete { dismiss() }
+        } catch {
+            saveFailure = "未能删除场景，请重试。"
         }
-
-        try? modelContext.save()
     }
 
-    private func savePreset(_: ClimatePreset) {
-        try? modelContext.save()
+    private func saveEdit(_ edit: () -> Void) {
+        do { try ClimatePresetEdit.save(in: modelContext, edit) }
+        catch { saveFailure = "未能更新场景，请重试。" }
     }
 }
 

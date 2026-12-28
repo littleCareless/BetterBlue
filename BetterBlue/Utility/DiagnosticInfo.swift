@@ -103,7 +103,7 @@ struct DiagnosticInfo {
         let containerURL: String?
         containerURL = context.container.configurations.first?.url.path
 
-        let cloudKitStatus: CloudKitDiagnostic? = await collectCloudKitStatus(from: context)
+        let cloudKitStatus: CloudKitDiagnostic? = await collectCloudKitStatus()
 
         let monitor = CloudKitSyncMonitor.shared
         let snapshot = SyncMonitorSnapshot(
@@ -139,8 +139,9 @@ struct DiagnosticInfo {
     }
 
     @MainActor
-    private static func collectCloudKitStatus(from _: ModelContext) async -> CloudKitDiagnostic? {
-        // Use the BetterBlue CloudKit container identifier
+    private static func collectCloudKitStatus() async -> CloudKitDiagnostic? {
+        // CKContainer can trap before accountStatus() throws on local-only builds.
+        guard isICloudAvailable else { return nil }
         let containerID = AppIdentifiers.iCloudContainer
         let container = CKContainer(identifier: containerID)
 
@@ -196,7 +197,7 @@ struct DiagnosticInfo {
 
     /// Read `aps-environment` from the embedded provisioning profile.
     ///
-    /// Tries three approaches in order. Each gets progressively more
+    /// Tries two approaches in order. Each gets progressively more
     /// forgiving — earlier ones are correct but assume a specific
     /// file layout, later ones are heuristic but work even when
     /// Apple has reshuffled the bundle (App Store re-sign,
@@ -214,41 +215,13 @@ struct DiagnosticInfo {
     ///    `production` or `development` token. Works even when the
     ///    embedded plist is binary, or when the XML is wrapped in
     ///    unusual whitespace, or when the file uses CRLF.
-    ///
-    /// 3. Same byte-grep but applied to the WHOLE bundle directory
-    ///    (well — to the data of every regular file at the bundle
-    ///    root). Catches the case where Apple has moved the
-    ///    provisioning info to a different filename (e.g.
-    ///    `embedded.provisionprofile`).
-    ///
-    /// Returns `nil` only when all three fail. On the simulator
-    /// (no provisioning profile at all) returns `nil` quickly.
+    /// Returns nil when the signed app bundle does not contain a
+    /// provisioning profile. Never scans unrelated app resources.
     private static func readApsEnvironment() -> String? {
-        let primaryURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
-            ?? URL(fileURLWithPath: Bundle.main.bundlePath)
-                .appendingPathComponent("embedded.mobileprovision")
-
-        if let data = try? Data(contentsOf: primaryURL) {
-            if let parsed = extractApsEnvironmentFromPlist(data: data) { return parsed }
-            if let scanned = byteScanApsEnvironment(in: data) { return scanned }
-        }
-
-        // Fallback: scan every file at the bundle root. The
-        // provisioning profile sometimes ships under a different
-        // name on re-signed bundles.
-        let bundleRoot = URL(fileURLWithPath: Bundle.main.bundlePath)
-        if let contents = try? FileManager.default.contentsOfDirectory(
-            at: bundleRoot,
-            includingPropertiesForKeys: nil
-        ) {
-            for fileURL in contents {
-                guard fileURL.lastPathComponent != primaryURL.lastPathComponent,
-                      let data = try? Data(contentsOf: fileURL),
-                      let scanned = byteScanApsEnvironment(in: data) else { continue }
-                return scanned
-            }
-        }
-        return nil
+        let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        guard let profileURL, let data = try? Data(contentsOf: profileURL) else { return nil }
+        return extractApsEnvironmentFromPlist(data: data)
+            ?? byteScanApsEnvironment(in: data)
     }
 
     /// Structured extraction: find the inline XML plist, decode it,
@@ -432,13 +405,24 @@ struct DiagnosticInfoView: View {
             } else if let diagnosticInfo = diagnosticInfo {
                 List {
                     summarySection(diagnosticInfo)
+                        #if DEBUG
+                        .onAppear {
+                            if ProcessInfo.processInfo.arguments.contains("-CheckSyncDiagnostics") {
+                                NSLog("[SyncDiagnostics] summary visible, cloudKit=%@", String(diagnosticInfo.cloudKitStatus != nil))
+                            }
+                        }
+                        #endif
 
                     if let cloudKit = diagnosticInfo.cloudKitStatus {
                         cloudKitSection(cloudKit)
+                        syncActivitySection
+                        connectivityCheckSection
+                    } else {
+                        Section("iCloud 同步") {
+                            Text("当前无法使用 iCloud 同步，以下为本机数据。")
+                                .foregroundStyle(.secondary)
+                        }
                     }
-
-                    syncActivitySection
-                    connectivityCheckSection
 
                     if !diagnosticInfo.accounts.isEmpty {
                         accountsSection(diagnosticInfo.accounts)
@@ -463,7 +447,7 @@ struct DiagnosticInfoView: View {
                 }
             }
         }
-        .navigationTitle("Sync Diagnostics")
+        .navigationTitle("同步诊断")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let diagnosticInfo = diagnosticInfo {
@@ -479,7 +463,7 @@ struct DiagnosticInfoView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     ShareLink(
                         item: diagnosticInfo.formattedOutput,
-                        subject: Text("BetterBlue Sync Diagnostics")
+                        subject: Text("驰弦同步诊断")
                     ) {
                         Image(systemName: "square.and.arrow.up")
                     }

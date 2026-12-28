@@ -35,8 +35,8 @@ struct AccountSecurityView: View {
                 DSNavigationLink("手机号修改", systemImage: "phone") {
                     UARSManagedPageView(
                         title: "手机号修改",
-                        summary: "手机号修改由官方 UARS H5（UARS_CCSP_INIT_URL）承载。",
-                        detail: "该页面路径在官方客户端中为加密常量，待抓包确认完整入口 URL 后可直接内嵌加载。"
+                        summary: "请在官方 Kia Connect 应用中修改绑定的手机号。",
+                        detail: "这里暂不支持修改手机号。如无法使用原手机号验证身份，请联系官方客服。"
                     )
                 }
 
@@ -66,7 +66,10 @@ struct AccountSecurityView: View {
                 Text("安全验证")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("默认开启。本机每次远程控车、修改发动机预约或向车辆发送设定前，都需要验证身份；面容或触控 ID 不可用时可使用设备密码。查看和刷新车况不受影响。")
+                    Text("开启后，远程控车、修改发动机预约或发送车辆设定前需验证身份。面容或触控 ID 不可用时可使用设备密码。查看和刷新车况不受影响。")
+                    if verifyingIdentity {
+                        ProgressView("正在验证身份…")
+                    }
                     if let biometricError {
                         Text(biometricError)
                             .foregroundStyle(.red)
@@ -90,6 +93,8 @@ struct AccountSecurityView: View {
                 }
             }
         }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
         .navigationTitle("账号与安全")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -218,6 +223,8 @@ private struct PinManagementView: View {
         do {
             try await account.verifySavedChinaPIN(modelContext: modelContext)
             message = "已通过服务端校验。"
+        } catch is CancellationError {
+            message = nil
         } catch {
             message = "未能确认 PIN，请检查登录状态和已保存的 PIN。"
         }
@@ -249,15 +256,15 @@ private struct WechatBindStatusView: View {
                     if let nickName = status.nickName {
                         DSInfoRow("微信昵称", value: nickName, symbol: "person")
                     }
-                } else if let errorMessage {
-                    Text(errorMessage)
+                } else {
+                    Text(errorMessage ?? "尚未查询绑定状态")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DSColor.textSecondary)
                 }
             } header: {
                 Text("微信账号（只读）")
             } footer: {
-                Text("接口：POST /join/common/getWechatBindStatus.do。按安全要求，本页仅作只读查询，不提供也不执行微信解绑操作。")
+                Text("轻点「刷新状态」查询微信绑定信息。此处仅可查看，无法解绑。")
             }
 
             Section {
@@ -306,7 +313,7 @@ private struct AccountDeleteView: View {
             }
 
             Section {
-                Text("官方注销入口（UserAccountDeleteActivity）接口位于 H5/Native 层，尚未完成抓包确证。为防止误操作，当前客户端仅提供说明，如需注销请前往官方 Kia Connect 客户端或联系客服。")
+                Text("本页仅提供说明。如需注销账号，请前往官方 Kia Connect 应用或联系官方客服。如只想从这台设备移除账号，请在「个人信息」中选择「退出登录」。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } header: {

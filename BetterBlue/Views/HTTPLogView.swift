@@ -57,6 +57,8 @@ struct HTTPLogView: View {
                 }
             }
         }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
         .navigationTitle("网络日志")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

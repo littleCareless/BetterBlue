@@ -39,6 +39,9 @@ struct VehicleInfoView: View {
         allClimatePresets.filter { $0.vehicle?.id == bbVehicle.id }.sorted { $0.sortOrder < $1.sortOrder }
     }
 
+    private var simulated: Bool { bbVehicle.account?.brandEnum == .fake }
+    private var displayPlate: String? { plate.isEmpty ? bbVehicle.automaticPlate : plate }
+
     var body: some View {
         PersistentModelGuard(model: bbVehicle) {
             ScrollView {
@@ -54,15 +57,16 @@ struct VehicleInfoView: View {
                         NavigationLink {
                             VehicleProfileEditView(vehicle: bbVehicle)
                         } label: {
-                            DSInfoRow("车牌号", isLink: true, value: plate.isEmpty ? (bbVehicle.automaticPlate ?? "未填写") : plate, symbol: "rectangle.and.pencil.and.ellipsis")
+                            DSInfoRow(simulated ? "车牌号（选填）" : "车牌号", isLink: true,
+                                      value: displayPlate ?? "未填写", symbol: "rectangle.and.pencil.and.ellipsis")
                         }
                     }
 
                     DSInfoGroup("基本信息") {
                         Button(action: copyVIN) {
-                            DSInfoRow("车架号", value: bbVehicle.vin, symbol: "doc.on.doc")
+                            DSInfoRow(simulated ? "模拟车架号" : "车架号", value: bbVehicle.vin, symbol: "doc.on.doc")
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressStyle())
 
                         if let model = bbVehicle.modelName, !model.isEmpty {
                             DSInfoRow("型号", value: model, symbol: "car.side")
@@ -74,7 +78,7 @@ struct VehicleInfoView: View {
                             DSInfoRow("年款", value: String(year), symbol: "calendar")
                         }
                         if let plateNo = bbVehicle.plateNo, !plateNo.isEmpty {
-                            DSInfoRow("登记车牌", value: plateNo)
+                            DSInfoRow(simulated ? "模拟车牌" : "登记车牌", value: plateNo)
                         }
                         if let project = bbVehicle.projectNm { DSInfoRow("车型代号", value: project) }
                         if let bodyType = bbVehicle.bodyType {
@@ -107,6 +111,13 @@ struct VehicleInfoView: View {
                     }
 
                     DSInfoGroup("车辆配置") {
+                        if simulated {
+                            NavigationLink {
+                                FakeVehicleDetailView(vehicle: bbVehicle)
+                            } label: {
+                                DSInfoRow("编辑模拟状态", isLink: true, value: "仅本地", symbol: "car.side")
+                            }
+                        }
                         NavigationLink {
                             VehicleConfigurationView(vehicle: bbVehicle)
                         } label: {
@@ -122,11 +133,13 @@ struct VehicleInfoView: View {
             }
             .dsSafeScrollEdges()
             .background(DSPageBackdrop())
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .toolbarBackground(.hidden, for: .tabBar)
             .navigationTitle("车辆管理")
             .navigationBarTitleDisplayMode(.inline)
             .overlay(alignment: .top) {
                 if showingCopiedMessage {
-                    Text("车架号已复制")
+                    Text(simulated ? "模拟车架号已复制" : "车架号已复制")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
@@ -177,10 +190,17 @@ struct VehicleInfoView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 
-                Label(plate.isEmpty ? (bbVehicle.automaticPlate ?? "车牌号未填写") : plate, systemImage: "number")
-                    .font(.subheadline)
-                    .foregroundStyle(DSColor.textSecondary)
-                    .lineLimit(1)
+                if simulated {
+                    Text("模拟车辆 · 仅本地")
+                        .font(.subheadline)
+                        .foregroundStyle(DSColor.accent)
+                }
+                if !simulated || displayPlate != nil {
+                    Label(displayPlate ?? "车牌号未填写", systemImage: "number")
+                        .font(.subheadline)
+                        .foregroundStyle(DSColor.textSecondary)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -233,11 +253,11 @@ private struct VehicleProfileEditView: View {
         DSForm {
             Section("自定义显示") {
                 TextField("车辆名称", text: $name)
-                TextField(vehicle.automaticPlate ?? "车牌号", text: $plate)
+                TextField(vehicle.account?.brandEnum == .fake ? "车牌号（选填）" : (vehicle.automaticPlate ?? "车牌号"), text: $plate)
                     .textInputAutocapitalization(.characters)
             }
         }
-        .navigationTitle("编辑车辆资料")
+        .navigationTitle(vehicle.account?.brandEnum == .fake ? "编辑模拟车辆资料" : "编辑车辆资料")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -250,14 +270,14 @@ private struct VehicleProfileEditView: View {
         }
         .onAppear {
             name = vehicle.customName ?? vehicle.model
-            plate = UserDefaults.standard.string(forKey: VehicleProfileStorage.plateKey(vin: vehicle.vin)) ?? ""
+            plate = AppPreferences.local.string(forKey: VehicleProfileStorage.plateKey(vin: vehicle.vin)) ?? ""
         }
     }
 
     private func save() {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         vehicle.customName = trimmedName.isEmpty || trimmedName == vehicle.model ? nil : trimmedName
-        UserDefaults.standard.set(plate.trimmingCharacters(in: .whitespacesAndNewlines), forKey: VehicleProfileStorage.plateKey(vin: vehicle.vin))
+        AppPreferences.local.set(plate.trimmingCharacters(in: .whitespacesAndNewlines), forKey: VehicleProfileStorage.plateKey(vin: vehicle.vin))
         dismiss()
     }
 }
@@ -276,7 +296,7 @@ private struct VehicleReadings: View {
         if vehicle.lastSuccessfulStatusFetch != nil || vehicle.syncDate != nil || vehicle.lockStatus != nil || vehicle.gasRange != nil || vehicle.engineOn != nil || vehicle.reportedOnline != nil || vehicle.tirePressureWarning != nil || vehicle.location?.hasCoordinates == true || vehicle.cabinStatus?.fuelPercent != nil {
             statusSection
         }
-        if vehicle.doorOpen != nil || vehicle.windowOpen != nil || vehicle.cabinStatus?.windowsOpen != nil || vehicle.sunroofOpen != nil || vehicle.trunkOpen != nil || vehicle.hoodOpen != nil {
+        if vehicle.reportedDoors?.hasReading == true || vehicle.reportedWindows?.hasReading == true || vehicle.anyReportedWindowOpen != nil || vehicle.sunroofOpen != nil || vehicle.trunkOpen != nil || vehicle.hoodOpen != nil {
             openingSection
         }
         cabinSection
@@ -318,13 +338,13 @@ private struct VehicleReadings: View {
 
     private var openingSection: some View {
         DSInfoGroup("门窗状态") {
-            if let doors = vehicle.doorOpen {
+            if let doors = vehicle.reportedDoors, doors.hasReading {
                 openings("车门", [doors.frontLeft, doors.frontRight, doors.backLeft, doors.backRight])
             }
-            if let windows = vehicle.windowOpen {
+            if let windows = vehicle.reportedWindows, windows.hasReading {
                 openings("车窗", [windows.frontLeft, windows.frontRight, windows.backLeft, windows.backRight])
             } else {
-                flag("车窗", vehicle.cabinStatus?.windowsOpen)
+                flag("车窗", vehicle.anyReportedWindowOpen)
             }
             flag("天窗", vehicle.sunroofOpen)
             flag("后备箱", vehicle.trunkOpen)
@@ -367,9 +387,12 @@ private struct VehicleReadings: View {
         zip(["左前", "右前", "左后", "右后"], flags).filter { $0.1 }.map { $0.0 }.joined(separator: "、")
     }
 
-    private func openings(_ title: String, _ flags: [Bool]) -> some View {
-        let opened = positions(flags)
-        return DSInfoRow(title, value: opened.isEmpty ? "全部关闭" : "\(opened)开启")
+    private func openings(_ title: String, _ flags: [Bool?]) -> some View {
+        let opened = positions(flags.map { $0 == true })
+        let missing = positions(flags.map { $0 == nil })
+        let details = [opened.isEmpty ? nil : "\(opened)未关", missing.isEmpty ? nil : "\(missing)未知"]
+            .compactMap { $0 }.joined(separator: " · ")
+        return DSInfoRow(title, value: details.isEmpty ? "全部关闭" : details, warning: !opened.isEmpty)
     }
 }
 
@@ -455,7 +478,7 @@ private struct VehicleConfigurationView: View {
             OptionalFeaturesSection(bbVehicle: vehicle)
             ClimatePresetsSection(bbVehicle: vehicle, vehiclePresets: presets.filter { $0.vehicle?.id == vehicle.id })
         }
-        .navigationTitle("车辆配置")
+        .navigationTitle(vehicle.account?.brandEnum == .fake ? "模拟车辆配置" : "车辆配置")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

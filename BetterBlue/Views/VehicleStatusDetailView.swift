@@ -21,6 +21,7 @@ struct VehicleStatusDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @State private var selectedTab: VehicleStatusTab = .inside
     @State private var selectionAlert: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offsets: [VehicleStatusTab: CGFloat] = [:]
     @State private var positions = Dictionary(uniqueKeysWithValues:
@@ -39,41 +40,7 @@ struct VehicleStatusDetailView: View {
     @State private var needsPIN = false
     private let refreshCoordinator = VehicleRefreshCoordinator.shared
 
-    private enum BodyStyle: String {
-        case sedan, suv, mpv
-
-        var height: CGFloat { self == .mpv ? 684 : 686 }
-        var wheel: CGPoint { self == .mpv ? .init(x: 117, y: 227) : .init(x: 115, y: 250) }
-        var rearGlass: CGFloat {
-            switch self {
-            case .sedan: 578
-            case .suv: 611
-            case .mpv: 631.5
-            }
-        }
-        var mirrors: (CGPoint, CGPoint) {
-            switch self {
-            case .sedan: (.init(x: 38, y: 233.5), .init(x: 311.5, y: 230.5))
-            case .suv: (.init(x: 36, y: 229.5), .init(x: 317, y: 232))
-            case .mpv: (.init(x: 35.5, y: 207), .init(x: 317.5, y: 211))
-            }
-        }
-        var seats: [(KiaCabinFeature, String, String, CGFloat, CGFloat)] {
-            let frontY: CGFloat = self == .mpv ? 288 : 303
-            let rearY: CGFloat = self == .mpv ? 404 : (self == .suv ? 421 : 438)
-            return [
-                (.driver, "驾驶座", "drvSeatHeatState", self == .sedan ? 117 : 116, frontY),
-                (.passenger, "副驾驶座", "astSeatHeatState", self == .mpv ? 229.3 : (self == .suv ? 232 : 233), frontY),
-                (.rearLeft, "后排左座", "rlSeatHeatState", self == .mpv ? 132 : (self == .suv ? 127 : 119.3), rearY),
-                (.rearRight, "后排右座", "rrSeatHeatState", self == .mpv ? 218 : (self == .suv ? 226.7 : 228), rearY)
-            ]
-        }
-    }
-
-    private var style: BodyStyle {
-        let projects: [String: BodyStyle] = ["DL3C": .sedan, "DL3A": .sedan]
-        return projects[vehicle.projectNm ?? ""] ?? BodyStyle(rawValue: vehicle.bodyType ?? "") ?? .sedan
-    }
+    private var style: CabinBodyStyle { vehicle.cabinBodyStyle }
 
     private var features: Set<String> {
         Set(vehicle.cabinFeatureNames ?? [])
@@ -132,43 +99,6 @@ struct VehicleStatusDetailView: View {
     }
 
     @ViewBuilder
-    private var batterySection: some View {
-        if vehicle.isChinaKia, vehicle.cabinStatus?.kiaBattery != nil || vehicle.cabinStatus?.kiaRawSOC != nil {
-            DSCardSection(title: "12 V 蓄电池") {
-                let date = vehicle.syncDate ?? vehicle.lastSuccessfulStatusFetch ?? vehicle.lastUpdated
-                let battery = vehicle.cabinStatus?.kiaBattery
-                let values: [(String, Int?)] = [
-                    (KiaVehicleReading.rawBatteryLabel, (battery?.batSoc ?? vehicle.cabinStatus?.kiaRawSOC).map { Int($0) }),
-                    ("蓄电池状态", battery?.batState), ("自动断电模式", battery?.powerAutoCutMode),
-                    ("配电盒供电模式", battery?.sjbDeliveryMode), ("警告参考值", battery?.batWarning),
-                    ("警报参考值", battery?.batAlert)
-                ]
-                let visible = values.filter { $0.1 != nil }
-                ForEach(visible.indices, id: \.self) { index in
-                    if let value = visible[index].1 {
-                        statusRow(icon: "carbattery", title: visible[index].0,
-                                  value: ["蓄电池状态","自动断电模式","配电盒供电模式"].contains(visible[index].0)
-                                      ? "含义待确认（编号 \(value)）" : String(value),
-                                  tint: DSColor.textPrimary, last: date == nil && index == visible.count - 1)
-                    }
-                }
-                if let date {
-                    statusRow(icon: "clock", title: vehicle.syncDate == nil ? "上次获取" : "车辆上报",
-                              value: ChinaDisplayTime.record(date, seconds: true),
-                              tint: DSColor.textSecondary, last: true)
-                }
-                if let soc = battery?.batSoc ?? vehicle.cabinStatus?.kiaRawSOC {
-                    Text(soc > 100
-                        ? "本次 SOC 原值超出百分比范围，无法据此判断剩余电量。"
-                        : "本车 SOC 的单位尚未确认，按车端原值显示。12 V 指蓄电池规格。")
-                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
     private func chinaReadings(warnings: Bool) -> some View {
         if vehicle.isChinaKia, let readings = vehicle.cabinStatus?.kiaReadings {
             let rows = readings.filter { row in
@@ -193,68 +123,94 @@ struct VehicleStatusDetailView: View {
         return statusRow(icon: icon, title: row.title, value: row.value, tint: tint, last: last)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
+    private func categoryBar(header: CGFloat) -> some View {
+        HStack(spacing: DSSpacing.sm) {
             Picker("车况分类", selection: $selectedTab) {
                 ForEach(VehicleStatusTab.allCases) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal, DSSpacing.pageMargin)
-            .padding(.top, DSSpacing.xs)
-            .padding(.bottom, DSSpacing.sm)
+            .accessibilityHint("也可以左右滑动车图或下方列表切换分类")
 
-            GeometryReader { proxy in
-                let wide = proxy.size.width > proxy.size.height && proxy.size.width >= 540
-                if wide {
-                    HStack(spacing: DSSpacing.sm) {
-                        carDiagram.frame(width: proxy.size.width * 0.4)
-                        informationPages(header: 0, viewport: proxy.size.height)
+            if header > 0 {
+                let collapsed = (offsets[selectedTab] ?? 0) >= header * 0.5
+                Button {
+                    scrollDiagram(to: collapsed ? 0 : header)
+                } label: {
+                    HStack(spacing: DSSpacing.xxs) {
+                        Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                        if !typeSize.isAccessibilitySize {
+                            Text(collapsed ? "展开" : "收起").fixedSize()
+                        }
                     }
-                    .padding(.horizontal, DSSpacing.pageMargin)
-                } else {
-                    let height = min(480, proxy.size.height * 0.54)
-                    let header = height + DSSpacing.sm
-                    let offset = min(header, offsets[selectedTab] ?? 0)
-                    let progress = offset / header
-                    // Keep the scroll viewport fixed. Resizing it on every scroll
-                    // event would change the offset again near the end of a page.
-                    ZStack(alignment: .top) {
-                        informationPages(header: header, viewport: proxy.size.height)
-                        carDiagram
-                            .padding(.horizontal, DSSpacing.pageMargin)
-                            .frame(height: height)
-                            .scaleEffect(reduceMotion ? 1 : 1 - progress * 0.12, anchor: .top)
-                            .opacity(reduceMotion ? 1 : 1 - progress * progress)
-                            .offset(y: -offset)
-                            .allowsHitTesting(progress < 0.98)
-                            .accessibilityHidden(progress >= 0.98)
-                            .simultaneousGesture(
-                                DragGesture(minimumDistance: 20).onEnded { drag in
-                                    let dy = drag.translation.height
-                                    guard abs(dy) > 32, abs(dy) > abs(drag.translation.width) * 1.25 else { return }
-                                    scrollDiagram(to: dy < 0 ? header : 0)
-                                }
-                            )
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-                    .clipped()
-                    #if DEBUG
-                    .task {
-                        guard ProcessInfo.processInfo.arguments.contains("-CheckStatusCollapse") else { return }
-                        try? await Task.sleep(for: .milliseconds(700))
-                        scrollDiagram(to: header)
-                        try? await Task.sleep(for: .milliseconds(900))
-                        NSLog("[Collapse] hidden=%.0f expected=%.0f", offsets[selectedTab] ?? 0, header)
-                        scrollDiagram(to: 0)
-                        try? await Task.sleep(for: .milliseconds(900))
-                        NSLog("[Collapse] restored=%.0f", offsets[selectedTab] ?? 0)
-                    }
-                    #endif
+                    .dsText(DSTypography.caption.weight(.medium), color: DSColor.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(DSPressStyle())
+                .accessibilityLabel(collapsed ? "展开车图" : "收起车图")
+                .accessibilityHint(collapsed ? "回到当前分类顶部" : "显示更多车况详情")
             }
-            .padding(.bottom, DSSpacing.xs)
+        }
+        .padding(.horizontal, DSSpacing.pageMargin)
+        .frame(minHeight: 44)
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            let wide = bounds.size.width > bounds.size.height && bounds.size.width >= 540
+            let height = min(480, max(256, (bounds.size.height - 44) * (typeSize.isAccessibilitySize ? 0.42 : 0.52)))
+            let header = wide ? 0 : height + DSSpacing.xs
+            VStack(spacing: 0) {
+                categoryBar(header: header)
+                GeometryReader { proxy in
+                    if wide {
+                        HStack(spacing: 0) {
+                            ScrollView {
+                                carDiagram(header: 0).frame(height: max(256, proxy.size.height))
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .frame(width: max(224, bounds.size.width * 0.4))
+                            .padding(.leading, DSSpacing.pageMargin)
+                            informationPages(header: 0, viewport: proxy.size.height)
+                        }
+                    } else {
+                        let offset = min(header, offsets[selectedTab] ?? 0)
+                        let progress = offset / header
+                        // Keep the scroll viewport fixed. Resizing it on every scroll
+                        // event would change the offset again near the end of a page.
+                        ZStack(alignment: .top) {
+                            informationPages(header: header, viewport: proxy.size.height)
+                            carDiagram(header: header)
+                                .padding(.horizontal, DSSpacing.pageMargin)
+                                .frame(height: height)
+                                .scaleEffect(reduceMotion ? 1 : 1 - progress * 0.12, anchor: .top)
+                                .opacity(reduceMotion ? 1 : 1 - progress * progress)
+                                .offset(y: -offset)
+                                .allowsHitTesting(progress < 0.98)
+                                .accessibilityHidden(progress >= 0.98)
+                        }
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                        // A translated marker must not intercept taps on the fixed category bar.
+                        .contentShape(Rectangle())
+                        .clipped()
+                        #if DEBUG
+                        .task {
+                            guard ProcessInfo.processInfo.arguments.contains("-CheckStatusCollapse") else { return }
+                            try? await Task.sleep(for: .milliseconds(700))
+                            scrollDiagram(to: header)
+                            try? await Task.sleep(for: .milliseconds(900))
+                            NSLog("[Collapse] hidden=%.0f expected=%.0f", offsets[selectedTab] ?? 0, header)
+                            scrollDiagram(to: 0)
+                            try? await Task.sleep(for: .milliseconds(900))
+                            NSLog("[Collapse] restored=%.0f", offsets[selectedTab] ?? 0)
+                        }
+                        #endif
+                    }
+                }
+                .padding(.bottom, DSSpacing.xs)
+            }
         }
         .clipped()
         .background(DSPageBackdrop())
@@ -272,13 +228,14 @@ struct VehicleStatusDetailView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
+                .buttonStyle(DSPressStyle())
                 .disabled(isRefreshing)
-                .accessibilityLabel("刷新车况")
+                .accessibilityLabel(isRefreshing ? "正在刷新车况" : "刷新车况")
             }
         }
         .task(id: vehicle.regId) {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("k5-status-evidence"),
+            if !BetterBlueApp.offlineReview, ProcessInfo.processInfo.arguments.contains("k5-status-evidence"),
                vehicle.isChinaKia, let account = vehicle.account,
                !KiaChinaAPIClient.isBatteryProtected(accountId: vehicle.accountId),
                !Self.hasCapturedEvidence {
@@ -297,26 +254,135 @@ struct VehicleStatusDetailView: View {
         )) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text((vehicle.isChinaKia ? vehicle.syncDate : vehicle.lastUpdated).map { "车辆上报时间 " + ChinaDisplayTime.record($0, seconds: true) } ?? "暂无上报时间")
+            Text(reportCaption(at: .now, exact: true).text)
         }
     }
 
     // MARK: - Header
 
+    // The time of a successful query cannot establish when the car reported.
+    private func reportCaption(at now: Date, exact: Bool = false) -> (text: String, caution: Bool) {
+        func timestamp(_ date: Date) -> String {
+            exact ? ChinaDisplayTime.record(date, seconds: true) : ChinaDisplayTime.compact(date, now: now)
+        }
+        if vehicle.account?.brandEnum == .fake {
+            return ("本地模拟" + (vehicle.syncDate.map { " · " + timestamp($0) } ?? ""), false)
+        }
+        guard let report = vehicle.syncDate else {
+            guard let fetched = vehicle.lastSuccessfulStatusFetch ?? vehicle.lastUpdated else {
+                return ("暂无车辆上报", false)
+            }
+            return ("上报时间未知 · 上次获取 " + timestamp(fetched), true)
+        }
+        let time = "车辆上报 " + timestamp(report)
+        if vehicle.isChinaKia {
+            switch VehiclePresenceResolver.presence(lastReportedAt: report, engineOn: engineRunning, now: now) {
+            case .stale: return ("数据可能已过期 · " + time, true)
+            case .offline: return ("历史数据 · " + time, true)
+            case .live, .unknown: break
+            }
+        } else if refreshCoordinator.isStale(vehicle, now: now) {
+            return ("待更新 · " + time, true)
+        }
+        return (time, false)
+    }
+
     private var statusHeader: some View {
-        HStack(spacing: DSSpacing.sm) {
-            Text(vehicle.displayName)
-                .dsText(DSTypography.headline, color: DSColor.textPrimary)
-            Spacer()
-            if let updated = vehicle.syncDate ?? vehicle.lastSuccessfulStatusFetch ?? vehicle.lastUpdated {
-                Text((vehicle.syncDate == nil ? "上次获取 " : "最后更新 ") + formatLastUpdated(updated))
-                    .dsText(DSTypography.caption, color: DSColor.textTertiary)
+        TimelineView(.everyMinute) { context in
+            let report = reportCaption(at: context.date)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DSSpacing.xs) {
+                    vehicleName.fixedSize()
+                    Spacer(minLength: 0)
+                    reportLabel(report).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                    vehicleName
+                    reportLabel(report)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var vehicleName: some View {
+        Text(vehicle.displayName)
+            .dsText(DSTypography.headline)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func reportLabel(_ report: (text: String, caution: Bool)) -> some View {
+        Text(report.text)
+            .dsText(DSTypography.caption, color: report.caution ? DSColor.warning : DSColor.textSecondary)
+    }
+
+    private var fuelText: String {
+        let level = vehicle.isChinaKia ? vehicle.cabinStatus?.fuelPercent : vehicle.gasRange?.percentage
+        guard let level, (0...100).contains(level) else { return "未知" }
+        return level.formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
+    @ViewBuilder
+    private var insideMetrics: some View {
+        metric("车门锁", lockText, warning: vehicle.lockStatus == .unlocked)
+        metric("引擎", engineText(engineRunning))
+        metric("剩余油量", fuelText, numeric: fuelText != "未知")
+    }
+
+    @ViewBuilder
+    private func overview(_ tab: VehicleStatusTab) -> some View {
+        if tab == .inside {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: DSSpacing.sm) {
+                    insideMetrics
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: DSSpacing.md) { insideMetrics }
+            }
+        } else {
+            let windows = tab == .windows
+            let doors = vehicle.reportedDoors
+            let glass = vehicle.reportedWindows
+            let flags = windows
+                ? [glass?.frontLeft, glass?.frontRight, glass?.backLeft, glass?.backRight]
+                : [doors?.frontLeft, doors?.frontRight, doors?.backLeft, doors?.backRight]
+            let names = zip(["左前", "右前", "左后", "右后"], flags).compactMap { $0.1 == true ? $0.0 : nil }
+            let complete = flags.allSatisfy { $0 != nil }
+            let aggregate = windows && !complete ? vehicle.anyReportedWindowOpen : nil
+            let title = windows ? "未关车窗" : "未关车门"
+            if !complete, !names.isEmpty {
+                metric(title + " · " + names.joined(separator: "、"),
+                       "\(flags.filter { $0 == nil }.count) 处未知", warning: true)
+            } else if let aggregate {
+                metric("各窗位置未知", aggregate ? "有车窗未关闭" : "车窗已关闭", warning: aggregate)
+            } else if complete {
+                metric(names.isEmpty ? title : title + " · " + names.joined(separator: "、"),
+                       "\(names.count) / 4", warning: !names.isEmpty, numeric: true,
+                       spokenValue: names.isEmpty ? "4 扇均已关闭" : "\(names.count) 扇未关闭，共 4 扇")
+            } else if flags.contains(false) {
+                metric(windows ? "车窗状态" : "车门状态", "\(flags.filter { $0 == nil }.count) 处未知")
             } else {
-                Text("暂无状态上报")
-                    .dsText(DSTypography.caption, color: DSColor.textTertiary)
+                metric(windows ? "车窗状态" : "车门状态", "未知")
             }
         }
-        .padding(.horizontal, DSSpacing.xxs)
+    }
+
+    private func metric(_ title: String, _ value: String, warning: Bool = false, numeric: Bool = false,
+                        spokenValue: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+            Text(value)
+                .font(numeric ? .largeTitle.weight(.semibold).monospacedDigit() : .title3.weight(.semibold))
+                .foregroundStyle(warning ? DSColor.warning : value == "未知" ? DSColor.textSecondary : DSColor.textPrimary)
+                .minimumScaleFactor(0.8)
+            Text(title).dsText(DSTypography.caption, color: DSColor.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(spokenValue ?? value)
     }
 
     // MARK: - 内部 Tab
@@ -329,7 +395,7 @@ struct VehicleStatusDetailView: View {
             icon: "engine.combustion",
             value: engineText(engineRunning),
             active: engineRunning == true,
-            point: .init(x: 175, y: 76),
+            point: .init(x: 175, y: 76), row: 0,
             scale: scale
         )
         // 前挡除霜
@@ -338,26 +404,28 @@ struct VehicleStatusDetailView: View {
             icon: "windshield.front.and.heat.waves",
             value: onOffText(defrostOn),
             active: defrostOn == true,
-            point: .init(x: 175, y: 173),
+            point: .init(x: 175, y: 173), row: 1,
             scale: scale
         )
         // 空调 + 温度
         diagramPill(
-            climateDiagramLabel,
+            "空调",
+            display: vehicle.reportedSetPoint.map { "设定 " + $0 },
             icon: "fan.fill",
             value: climateSummaryText,
             active: vehicle.reportedAirOn == true,
-            point: .init(x: 175, y: 292),
+            point: .init(x: 175, y: 292), row: 2,
             scale: scale
         )
         // 车门锁
         diagramPill(
-            lockText,
-            icon: vehicle.lockStatus == .locked ? "lock.fill" : "lock.open.fill",
+            "车门锁",
+            display: lockText,
+            icon: lockIcon,
             value: lockText,
             active: vehicle.lockStatus == .unlocked,
             warning: vehicle.lockStatus == .unlocked,
-            point: .init(x: 175, y: 405),
+            point: .init(x: 175, y: 405), row: 3,
             scale: scale
         )
         // 后窗加热
@@ -367,7 +435,7 @@ struct VehicleStatusDetailView: View {
                 icon: "windshield.rear.and.heat.waves",
                 value: onOffText(rearWindowHeatOn),
                 active: rearWindowHeatOn == true,
-                point: .init(x: 175, y: style.rearGlass),
+                point: .init(x: 175, y: style.rearGlass), row: 4,
                 scale: scale
             )
         }
@@ -447,7 +515,7 @@ struct VehicleStatusDetailView: View {
                 tint: engineRunning == true ? DSColor.accent : DSColor.textSecondary
             )
             statusRow(
-                icon: vehicle.lockStatus == .locked ? "lock.fill" : "lock.open.fill",
+                icon: lockIcon,
                 title: "车门锁",
                 value: lockText,
                 tint: lockColor,
@@ -489,7 +557,7 @@ struct VehicleStatusDetailView: View {
 
     @ViewBuilder
     private func windowsMarkers(_ scale: DiagramLayout) -> some View {
-        let windows = vehicle.windowOpen
+        let windows = vehicle.reportedWindows
         windowPill("左前窗", open: windows?.frontLeft, point: .init(x: 68, y: 265), scale: scale)
         windowPill("右前窗", open: windows?.frontRight, point: .init(x: 282, y: 265), scale: scale)
         windowPill("左后窗", open: windows?.backLeft, point: .init(x: 68, y: 425), scale: scale)
@@ -498,7 +566,7 @@ struct VehicleStatusDetailView: View {
 
     @ViewBuilder
     private var windowsContent: some View {
-        let windows = vehicle.windowOpen
+        let windows = vehicle.reportedWindows
         DSCardSection(title: "车窗状态") {
             openClosedRow(icon: "car.window.left", title: "左前窗", open: windows?.frontLeft)
             openClosedRow(icon: "car.window.right", title: "右前窗", open: windows?.frontRight)
@@ -511,7 +579,7 @@ struct VehicleStatusDetailView: View {
 
     @ViewBuilder
     private func outsideMarkers(_ scale: DiagramLayout) -> some View {
-        let doors = vehicle.doorOpen
+        let doors = vehicle.reportedDoors
         exteriorPill("引擎盖", open: vehicle.hoodOpen, point: .init(x: 175, y: 74), scale: scale)
         exteriorPill("驾驶门", open: doors?.frontLeft, point: .init(x: 64, y: 270), scale: scale)
         exteriorPill("副驾门", open: doors?.frontRight, point: .init(x: 286, y: 270), scale: scale)
@@ -523,7 +591,7 @@ struct VehicleStatusDetailView: View {
 
     @ViewBuilder
     private var outsideContent: some View {
-        let doors = vehicle.doorOpen
+        let doors = vehicle.reportedDoors
         let tireWarning = vehicle.tirePressureWarning
 
         DSCardSection(title: "车门与开合") {
@@ -585,13 +653,16 @@ struct VehicleStatusDetailView: View {
             LazyHStack(spacing: 0) {
                 ForEach(VehicleStatusTab.allCases, id: \.self) { tab in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: DSSpacing.cardGap) {
+                        VStack(alignment: .leading, spacing: DSSpacing.md) {
                             statusHeader
                             chinaReadings(warnings: true)
+                            overview(tab)
                             switch tab {
                             case .inside:
+                                if vehicle.isChinaKia || vehicle.isSimulatedK5 || vehicle.battery12V != nil {
+                                    K5BatteryCard(vehicle: vehicle)
+                                }
                                 insideContent
-                                batterySection
                                 chinaReadings(warnings: false)
                                 if vehicle.isChinaKia { KiaPageReadings(vehicle, .power) }
                             case .windows:
@@ -621,6 +692,7 @@ struct VehicleStatusDetailView: View {
                     .scrollEdgeEffectHidden(true)
                     .refreshable { await triggerManualRefresh() }
                     .containerRelativeFrame(.horizontal)
+                    .accessibilityHidden(tab != selectedTab)
                 }
             }
             .scrollTargetLayout()
@@ -640,7 +712,7 @@ struct VehicleStatusDetailView: View {
         .scrollPosition(id: Binding<VehicleStatusTab?>(
             get: { selectedTab },
             set: { if let tab = $0 { selectedTab = tab } }
-        ))
+        ), anchor: .center)
     }
 
     private struct DiagramLayout {
@@ -649,24 +721,41 @@ struct VehicleStatusDetailView: View {
 
         var scale: CGFloat { min(size.width / 350, size.height / referenceHeight, 260 / 350) }
 
-        func position(_ point: CGPoint) -> CGPoint {
-            // Keep the side controls accessible even when the image is narrow.
-            let spread = min(max(scale, 0.88), max(0, size.width - 48) / 286)
+        // Move the callouts away from the centreline before reducing a hit target.
+        // The cabin has five columns (mirrors, seats and centre controls).
+        var cabinSpacing: CGFloat { min(76, (size.width - 44) / 4) }
+
+        func position(_ point: CGPoint, width: CGFloat = 44, row: Int? = nil) -> CGPoint {
+            let mid = size.width / 2
+            let delta = point.x - 175
+            let x: CGFloat
+            if abs(delta) > 125 {
+                x = mid + (delta < 0 ? -2 : 2) * cabinSpacing
+            } else if abs(delta) > 90 {
+                x = mid + (delta < 0 ? -1 : 1) * min(mid - width / 2, 110)
+            } else if delta != 0 {
+                x = mid + (delta < 0 ? -1 : 1) * cabinSpacing
+            } else {
+                x = mid
+            }
+            // At compact heights use five evenly spaced rows so the central
+            // buttons retain their full 44-point hit areas.
+            if let row, size.height < 320 {
+                return CGPoint(x: x, y: 22 + CGFloat(row) * (size.height - 44) / 4)
+            }
             let y = size.height / 2 + (point.y - referenceHeight / 2) * scale
-            let margin = min(23, size.height / 2)
-            return CGPoint(x: size.width / 2 + (point.x - 175) * spread,
-                           y: min(max(margin, y), size.height - margin))
+            return CGPoint(x: x, y: min(max(22, y), size.height - 22))
         }
     }
 
     // Keep one image outside the pager. Only the markers follow the selection.
-    private var carDiagram: some View {
-        DSCard(padding: DSSpacing.sm) {
+    private func carDiagram(header: CGFloat) -> some View {
+        VStack(spacing: DSSpacing.xxs) {
             GeometryReader { proxy in
                 let layout = DiagramLayout(size: proxy.size, referenceHeight: style.height)
-                (UIImage(named: "car_\(style.rawValue)").map { Image(uiImage: $0) } ?? Image(systemName: "car.top.fill"))
-                    .resizable()
+                VehicleCabinArtwork(style: style)
                     .frame(width: 350 * layout.scale, height: style.height * layout.scale)
+                    .shadow(color: DSColor.heroShadow, radius: 10, y: 5)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     .accessibilityHidden(true)
                 switch selectedTab {
@@ -675,13 +764,26 @@ struct VehicleStatusDetailView: View {
                 case .outside: outsideMarkers(layout)
                 }
             }
+            if !typeSize.isAccessibilitySize {
+                Label("左右滑动切换 · 轻点标记查看详情", systemImage: "arrow.left.and.right")
+                    .dsText(DSTypography.label, color: DSColor.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityHidden(true)
+            }
         }
         .contentShape(Rectangle())
         .simultaneousGesture(
             DragGesture(minimumDistance: 18).onEnded { drag in
                 let dx = drag.translation.width
+                let dy = drag.translation.height
+                // In landscape the diagram's own ScrollView handles vertical drags.
+                if header > 0, abs(dy) > 32, abs(dy) > abs(dx) * 1.25 {
+                    scrollDiagram(to: dy < 0 ? header : 0)
+                    return
+                }
                 let tabs = VehicleStatusTab.allCases
-                guard abs(dx) >= 36, abs(dx) > abs(drag.translation.height) * 1.25,
+                guard abs(dx) >= 36, abs(dx) > abs(dy) * 1.25,
                       let index = tabs.firstIndex(of: selectedTab) else { return }
                 let target = index + (dx < 0 ? 1 : -1)
                 if tabs.indices.contains(target) { selectedTab = tabs[target] }
@@ -691,40 +793,20 @@ struct VehicleStatusDetailView: View {
 
     private func diagramPill(
         _ label: String,
+        display: String? = nil,
         icon: String,
         value: String,
         active: Bool,
         warning: Bool = false,
         point: CGPoint,
+        row: Int? = nil,
         scale: DiagramLayout
     ) -> some View {
-        let background: Color = if warning {
-            DSColor.warning
-        } else if active {
-            DSColor.accent
-        } else {
-            Color.black.opacity(0.75)
-        }
-        return Button {
-            selectionAlert = "\(label) · \(value)"
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                if scale.size.width >= 265 && scale.scale >= 0.32 { Text(label).fixedSize() }
-            }
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 30)
-            .background(background, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(value)
-        .position(scale.position(point))
+        let room = row == nil ? 96 : 2 * scale.cabinSpacing - 44
+        let width: CGFloat = !typeSize.isAccessibilitySize && scale.size.width >= 288 && room >= 80
+            ? min(room, 96) : 44
+        return marker(label, display: display, icon: icon, value: value, active: active, warning: warning,
+                      width: width, position: scale.position(point, width: width, row: row))
     }
 
     private func diagramIconBadge(
@@ -735,22 +817,50 @@ struct VehicleStatusDetailView: View {
         point: CGPoint,
         scale: DiagramLayout
     ) -> some View {
-        Button {
+        var position = scale.position(point)
+        let frontY = scale.position(.init(x: point.x, y: style.seats[0].4)).y
+        if point == style.wheel {
+            position.y = min(position.y, frontY - 44)
+        } else if point.y > style.seats[0].4 {
+            position.y = max(position.y, frontY + 44)
+        }
+        return marker(name, icon: icon, value: value, active: active, position: position)
+    }
+
+    private func marker(
+        _ name: String, display: String? = nil, icon: String, value: String, active: Bool, warning: Bool = false,
+        width: CGFloat = 44, position: CGPoint
+    ) -> some View {
+        let filled = warning || active
+        let background = warning ? DSColor.warning : active ? DSColor.accent : DSColor.surface
+        return Button {
             selectionAlert = "\(name) · \(value)"
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(active ? DSColor.accent : Color.black.opacity(0.75), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+            HStack(spacing: DSSpacing.xxs) {
+                Image(systemName: icon)
+                    .font(.system(size: width > 44 ? 13 : 15, weight: .semibold))
+                    .fixedSize()
+                if width > 44 {
+                    Text(display ?? name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+            .foregroundStyle(filled ? DSColor.textOnAccent : DSColor.textPrimary)
+            .padding(.horizontal, width > 44 ? DSSpacing.xs : 0)
+            .frame(minWidth: 34, maxWidth: width > 44 ? width : 34, minHeight: 34, maxHeight: 34)
+            .background(background, in: Capsule())
+            .overlay(Capsule().strokeBorder(DSColor.border, lineWidth: 0.5))
+            .shadow(color: DSColor.heroShadow, radius: 3, y: 2)
+            .frame(width: width, height: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .accessibilityLabel(name)
         .accessibilityValue(value)
-        .position(scale.position(point))
+        .accessibilityHint("查看状态和上报时间")
+        .position(position)
     }
 
     private func windowPill(_ name: String, open: Bool?, point: CGPoint, scale: DiagramLayout) -> some View {
@@ -759,7 +869,7 @@ struct VehicleStatusDetailView: View {
             name,
             icon: icon,
             value: openClosedText(open),
-            active: open == false,
+            active: false,
             warning: open == true,
             point: point,
             scale: scale
@@ -772,7 +882,7 @@ struct VehicleStatusDetailView: View {
             name,
             icon: icon,
             value: openClosedText(open),
-            active: open == false,
+            active: false,
             warning: open == true,
             point: point,
             scale: scale
@@ -815,18 +925,19 @@ struct VehicleStatusDetailView: View {
 
     // MARK: - Formatting
 
-    private var climateDiagramLabel: String {
-        if vehicle.reportedAirOn == true, let temp = vehicle.reportedSetPoint {
-            return "空调 \(temp)"
+    private var lockIcon: String {
+        switch vehicle.lockStatus {
+        case .locked: "lock.fill"
+        case .unlocked: "lock.open.fill"
+        default: "questionmark.circle"
         }
-        return "空调"
     }
 
     private var climateSummaryText: String {
         switch vehicle.reportedAirOn {
         case true:
             if let temp = vehicle.reportedSetPoint {
-                return "开启 · \(temp)"
+                return "开启 · 设定 \(temp)"
             }
             return "开启"
         case false:

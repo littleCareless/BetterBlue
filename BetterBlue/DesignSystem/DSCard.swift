@@ -39,6 +39,7 @@ struct DSComparisonChart: View {
                 }
                 .chartXAxis(.hidden)
                 .chartXSelection(value: $selection)
+                .sensoryFeedback(.selection, trigger: selection) { _, next in next != nil }
                 .frame(height: 132)
                 HStack {
                     Text(valid[0].label)
@@ -105,10 +106,15 @@ struct DSCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipShape(shape)
             .background {
-                if reduceTransparency || contrast == .increased {
-                    shape.fill(DSColor.surface)
-                } else {
-                    Color.clear.glassEffect(.regular, in: shape)
+                switch variant {
+                case .standard: shape.fill(DSColor.surface)
+                case .inset: shape.fill(DSColor.surfaceElevated)
+                case .floating:
+                    if reduceTransparency || contrast == .increased {
+                        shape.fill(DSColor.surface)
+                    } else {
+                        Color.clear.glassEffect(.regular, in: shape)
+                    }
                 }
             }
             .overlay {
@@ -144,24 +150,15 @@ struct DSCardSection<Content: View>: View {
     }
 }
 
-/// Preserve native list navigation, swipe actions, editing and form controls.
-/// Apply the glass behind the rows rather than over their touch targets.
+/// Native list rows keep swipe actions, navigation and selection feedback.
 private struct DSListRows<Content: View>: View {
     @ViewBuilder var content: Content
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Group { content }
-            .font(.subheadline)
+            .font(.body)
             .listRowSeparatorTint(DSColor.separator)
-            .listRowBackground(Group {
-                if reduceTransparency || contrast == .increased {
-                    DSColor.surface
-                } else {
-                    Color.clear.glassEffect(.regular, in: .rect)
-                }
-            })
+            .listRowBackground(DSColor.surface)
     }
 }
 
@@ -292,7 +289,7 @@ struct DSInfoRow: View {
     private var detail: some View { Text(value).foregroundStyle(tint ?? DSColor.textSecondary) }
 }
 
-/// One native glass surface per group, including the dynamic equipment rows.
+/// One surface per group, including the dynamic equipment rows.
 struct DSInfoGroup<Content: View>: View {
     let title: String?
     let content: Content
@@ -311,7 +308,7 @@ struct DSInfoGroup<Content: View>: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
     }
 }
 
@@ -473,7 +470,7 @@ extension View {
         scrollContentBackground(.hidden)
             .dsSafeScrollEdges()
             .background(DSPageBackdrop())
-            .environment(\.defaultMinListRowHeight, 44)
+            .environment(\.defaultMinListRowHeight, 50)
             .font(.subheadline)
             .listSectionSpacing(DSSpacing.md)
     }

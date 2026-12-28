@@ -1,3 +1,4 @@
+import Accessibility
 import BetterBlueKit
 import SwiftData
 import SwiftUI
@@ -8,6 +9,7 @@ struct ClimateSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var options = ClimateOptions(preferredUnits: .celsius)
     @State private var level: Level
@@ -34,9 +36,9 @@ struct ClimateSettingsSheet: View {
         _level = State(initialValue: extreme.map { $0 == .low ? Level.low : .high } ?? value.kiaSceneLevel)
     }
 
-    private var rearAvailable: Bool {
-        vehicle.cabinFeatureNames?.contains(KiaCabinFeature.rearWindow.rawValue) ?? true
-    }
+    private var rearAvailable: Bool { vehicle.sceneRearHeating ?? true }
+
+    private var simulated: Bool { vehicle.account?.brandEnum == .fake }
 
     private var tint: Color {
         switch level {
@@ -51,20 +53,32 @@ struct ClimateSettingsSheet: View {
             NavigationStack {
                 GeometryReader { geometry in
                     DSPage {
-                        cabin
-                            .frame(height: min(410, max(252, geometry.size.height - 340)))
+                        VStack(spacing: DSSpacing.xs) {
+                            reportedStatus
+                            cabin
+                                .frame(height: min(306, max(150, geometry.size.height * 0.35)))
+                                .accessibilityHidden(true)
+                            Text("启动预览 · " + (simulated ? SimulatedClimate.startSummary(draft) : draft.kiaSceneSummary))
+                                .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity)
                         climateSettings
                         accessories
+                        if typeSize.isAccessibilitySize { actions }
                     }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !typeSize.isAccessibilitySize { actions }
+                }
                 .navigationTitle(presetID != nil ? "编辑场景" : "本次启动")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("返回", systemImage: "chevron.left") { dismiss() }
                     }
-                    if vehicle.isChinaKia {
+                    if vehicle.showsClimateScenes {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button(presetID == nil ? "存为场景" : "保存") { naming = true }
                         }
@@ -78,13 +92,20 @@ struct ClimateSettingsSheet: View {
                 } message: {
                     Text("保存设置不会启动车辆。")
                 }
+                .onChange(of: feedback) { _, text in
+                    if !text.isEmpty { AccessibilityNotification.Announcement(text).post() }
+                }
                 .chinaPINPrompt($needsPIN, vehicle: vehicle)
                 .disabled(sending)
-                .alert(stopping ? "关闭远程启动" : "远程启动", isPresented: $confirming) {
+                .alert(confirmationTitle, isPresented: $confirming) {
                     Button("取消", role: .cancel) {}
-                    Button("确认") { send() }
+                    Button(stopping ? "确认停止" : "确认启动") { send() }
                 } message: {
-                    Text(stopping ? "将停止 \(vehicle.displayName) 的远程启动。" : confirmation)
+                    if simulated {
+                        Text(stopping ? "只停止本地模拟引擎和空调。" : "只更新模拟车辆，不向实车发送指令。启动后需手动停止。\n\(SimulatedClimate.startSummary(draft))")
+                    } else {
+                        Text(stopping ? "将停止 \(vehicle.displayName) 的远程启动。" : confirmation)
+                    }
                 }
             }
             .interactiveDismissDisabled(sending)
@@ -92,53 +113,45 @@ struct ClimateSettingsSheet: View {
         }
     }
 
+    private var reportedStatus: some View {
+        let reported = vehicle.reportedAirOn.map { $0 ? "空调开启" : "空调关闭" } ?? "空调状态未知"
+        let setPoint = vehicle.reportedSetPoint.map { " · 设定 \($0)" } ?? ""
+        return Label((simulated ? "本地模拟 · " : "上次上报 · ") + reported + setPoint, systemImage: "fan.fill")
+            .dsText(.subheadline, color: DSColor.textSecondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var cabin: some View {
-        VStack(spacing: DSSpacing.xxs) {
-            HStack(spacing: DSSpacing.xs) {
-                Image(systemName: "fan.fill")
-                    .foregroundStyle(vehicle.reportedAirOn == true ? DSColor.accent : DSColor.textSecondary)
-                Text(vehicle.reportedAirOn.map { $0 ? "空调已开启" : "空调已关闭" } ?? "暂无空调状态")
-                    .dsText(DSTypography.rowLabel)
-                if let reported = vehicle.reportedSetPoint {
-                    Text("设定 \(reported)").dsText(DSTypography.numeric)
-                }
-                if vehicle.reportedAirOn != nil {
-                    Text("上次上报").dsText(DSTypography.caption, color: DSColor.textSecondary)
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let width = min(proxy.size.width * 0.93, height * 350 / 455)
+            ZStack {
+                VehicleCabinArtwork(style: vehicle.cabinBodyStyle)
+                    .frame(width: width, height: width * vehicle.cabinBodyStyle.height / 350)
+                    .offset(y: -width * 16 / 350)
+                    .brightness(0.035)
+                    .accessibilityHidden(true)
+                if options.climate {
+                    airflow
+                        .frame(width: width * 0.49, height: height * 0.56)
+                        .offset(y: -height * 0.015)
                 }
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            GeometryReader { proxy in
-                let height = proxy.size.height
-                let width = min(proxy.size.width * 0.93, height * 350 / 455)
-                ZStack {
-                    (UIImage(named: "car_sedan").map { Image(uiImage: $0) } ?? Image(systemName: "car.top.fill"))
-                        .resizable()
-                        .frame(width: width, height: width * 686 / 350)
-                        .offset(y: -width * 16 / 350)
-                        .brightness(0.035)
-                        .accessibilityHidden(true)
-                    if options.climate {
-                        airflow
-                            .frame(width: width * 0.49, height: height * 0.56)
-                            .offset(y: -height * 0.015)
-                    }
-                }
-                .frame(width: width, height: height)
-                .clipped()
-                .mask(LinearGradient(stops: [
-                    .init(color: .clear, location: 0), .init(color: .black, location: 0.20),
-                    .init(color: .black, location: 0.79), .init(color: .clear, location: 1)
-                ], startPoint: .top, endPoint: .bottom))
-                .frame(maxWidth: .infinity)
-                if options.defrost {
-                    defrostIndicator("windshield.front.and.heat.waves")
-                        .position(x: proxy.size.width / 2, y: height * 0.15)
-                }
-                if rearAvailable && options.rearDefrostEnabled {
-                    defrostIndicator("heat.waves")
-                        .position(x: proxy.size.width / 2, y: height * 0.84)
-                }
+            .frame(width: width, height: height)
+            .clipped()
+            .mask(LinearGradient(stops: [
+                .init(color: .clear, location: 0), .init(color: .black, location: 0.20),
+                .init(color: .black, location: 0.79), .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+            .frame(maxWidth: .infinity)
+            if options.climate && options.defrost {
+                defrostIndicator("windshield.front.and.heat.waves")
+                    .position(x: proxy.size.width / 2, y: height * 0.15)
+            }
+            if options.climate && rearAvailable && options.rearDefrostEnabled {
+                defrostIndicator("heat.waves")
+                    .position(x: proxy.size.width / 2, y: height * 0.84)
             }
         }
     }
@@ -152,7 +165,7 @@ struct ClimateSettingsSheet: View {
     }
 
     private var airflow: some View {
-        let still = reduceMotion || scenePhase != .active || confirming || sending
+        let still = reduceMotion || scenePhase != .active || confirming || sending || naming || needsPIN
         return TimelineView(.animation(minimumInterval: 1.0 / 24, paused: still)) { timeline in
             let seconds = timeline.date.timeIntervalSinceReferenceDate
             let phase = still ? 0.5 : seconds.truncatingRemainder(dividingBy: 3.6) / 3.6
@@ -198,7 +211,6 @@ struct ClimateSettingsSheet: View {
                 }
                 if options.climate {
                     ClimateTemperatureControl(temperature: $level)
-                        .sensoryFeedback(.selection, trigger: level)
                 }
             }
         }
@@ -215,20 +227,31 @@ struct ClimateSettingsSheet: View {
     private var accessories: some View {
         DSCard(padding: DSSpacing.md) {
             VStack(spacing: 0) {
-                let title = options.climate ? "空调时长" : "启动时长"
-                DSRow(icon: "timer", title: title, showsSeparator: options.climate) {
-                    Picker(title, selection: $options.duration) {
-                        ForEach([5, 10], id: \.self) { Text("\($0) 分钟").tag($0) }
+                Label("启动时长", systemImage: "timer")
+                    .dsText(DSTypography.rowLabel)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, DSSpacing.sm)
+                ClimateChoiceLayout {
+                    ForEach([5, 10], id: \.self) { minutes in
+                        ClimateChoiceButton(title: "\(minutes) 分钟", isSelected: options.duration == minutes) {
+                            options.duration = minutes
+                        }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .tint(DSColor.accent)
                 }
+                .sensoryFeedback(.selection, trigger: options.duration)
+                .padding(.bottom, options.climate ? DSSpacing.xs : 0)
                 if options.climate {
                     defrostRow("前挡除霜", "windshield.front.and.heat.waves", $options.defrost, separator: rearAvailable)
                     if rearAvailable {
                         defrostRow("后挡加热", "heat.waves", $options.rearDefrostEnabled, separator: false)
                     }
+                }
+                if simulated {
+                    Text(SimulatedClimate.notice)
+                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, DSSpacing.xs)
                 }
             }
         }
@@ -250,13 +273,16 @@ struct ClimateSettingsSheet: View {
                     .dsText(DSTypography.caption, color: DSColor.textSecondary)
                     .multilineTextAlignment(.center)
             }
-            HStack(spacing: DSSpacing.columnGap) {
+            let layout = typeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(spacing: DSSpacing.xs))
+                : AnyLayout(HStackLayout(spacing: DSSpacing.columnGap))
+            layout {
                 DSSecondaryButton("停止", systemImage: "stop.fill", isBusy: sending && stopping,
                                   isEnabled: vehicle.account != nil) {
                     stopping = true
                     confirming = true
                 }
-                .accessibilityLabel("停止远程启动")
+                .accessibilityLabel(simulated ? "停止本地模拟" : "停止远程启动")
                 DSPrimaryButton(options.climate ? "仅本次启动" : "仅启动引擎",
                                 systemImage: options.climate ? "fan.fill" : "power",
                                 isBusy: sending && !stopping, isEnabled: vehicle.account != nil) {
@@ -265,21 +291,22 @@ struct ClimateSettingsSheet: View {
                 }
                 .tint(DSColor.accent)
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .multilineTextAlignment(.center)
         }
         .frame(maxWidth: 640)
-        .padding(.horizontal, DSSpacing.pageMargin)
+        .padding(.horizontal, typeSize.isAccessibilitySize ? 0 : DSSpacing.pageMargin)
         .padding(.vertical, DSSpacing.sm)
         .frame(maxWidth: .infinity)
         .background(DSColor.canvas)
     }
 
+    private var confirmationTitle: String {
+        if simulated { return stopping ? "停止本地模拟？" : "模拟启动凯酷？" }
+        return stopping ? "关闭远程启动" : "远程启动"
+    }
+
     private var confirmation: String {
-        var items = [options.climate ? "空调 \(level.displayText)" : "仅启动引擎", "\(options.duration) 分钟"]
-        if options.defrost { items.append("前除霜") }
-        if rearAvailable && options.rearDefrostEnabled { items.append("后挡加热") }
-        return "将远程启动发动机 · \(vehicle.displayName) · \(items.joined(separator: " · "))\n请确认车辆在室外通风处，车内无人及宠物。"
+        "将远程启动发动机 · \(vehicle.displayName)\n\(draft.kiaSceneSummary)\n请确认车辆在室外通风处，车内无人及宠物。"
     }
 
     private var draft: ClimateOptions {
@@ -309,8 +336,11 @@ struct ClimateSettingsSheet: View {
                 return
             }
             let old = (preset.name, preset.climateOptions)
+            var edited = draft
+            // Editing another field must not erase a legacy, unavailable option.
+            if simulated && edited.climate { edited.rearDefrost = preset.climateOptions.rearDefrost }
             preset.name = name
-            preset.climateOptions = draft
+            preset.climateOptions = edited
             do { try context.save() }
             catch {
                 (preset.name, preset.climateOptions) = old
@@ -329,20 +359,29 @@ struct ClimateSettingsSheet: View {
                 return
             }
         }
+        AccessibilityNotification.Announcement("场景已保存").post()
         dismiss()
     }
 
     private func send() {
-        guard let account = vehicle.account, !sending else { return }
+        guard !sending, let selected = BBVehicle.BindingIdentity(vehicle, in: context),
+              let account = vehicle.account else { return }
         let request = draft
+        let stopping = self.stopping
         sending = true
         feedback = ""
         Task {
             defer { sending = false }
             do {
+                guard selected.matches(vehicle, in: context) else { return }
                 let outcome: VehicleCommandOutcome
                 if stopping { outcome = try await account.stopClimate(vehicle, modelContext: context) }
                 else { outcome = try await account.startClimate(vehicle, options: request, modelContext: context) }
+                guard selected.matches(vehicle, in: context) else { return }
+                if account.brandEnum == .fake {
+                    feedback = stopping ? "模拟引擎和空调已关闭" : "已模拟启动 · \(SimulatedClimate.startSummary(request))"
+                    return
+                }
                 if vehicle.isChinaKia { return }
                 feedback = outcome == .confirmed ? "车辆已确认指令" : "指令已受理，等待车辆回报"
             } catch let error as APIError where error.requiresChinaPINSetup { needsPIN = true }

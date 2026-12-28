@@ -87,6 +87,7 @@
     unityWindow.windowLevel = window.windowLevel - 1;
     unityWindow.hidden = NO;
     [window makeKeyAndVisible];
+    [window.rootViewController setNeedsStatusBarAppearanceUpdate];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(appWillResign:) name:UIApplicationWillResignActiveNotification object:nil];
     [center addObserver:self selector:@selector(appDidBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -160,7 +161,12 @@
 
 - (void)appDidActivate:(NSNotification *)event {
     [_framework.appController applicationDidBecomeActive:UIApplication.sharedApplication];
-    if (_paused) [_framework pause:true];
+    if (_paused) {
+        // Unity can unhide its own window on reactivation, even in 2D mode.
+        [_framework pause:true];
+        _unityWindow.hidden = YES;
+        if (_nativeWindow && !_nativeWindow.isKeyWindow) [_nativeWindow makeKeyAndVisible];
+    }
     if (_presenting) [self setPresenting:YES];
 }
 

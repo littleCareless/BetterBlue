@@ -64,16 +64,25 @@ final class LiveActivityManager {
     // MARK: - Lookup
 
     #if canImport(ActivityKit)
-    /// The card for a vehicle. Cards started by a push carry no VIN in
-    /// their attributes (nothing identifying goes through the backend),
-    /// so those match on the VIN in their content or the vehicle's id.
+    /// Push-started cards can have an empty VIN. Their local UUID remains
+    /// authoritative, even if two accounts use the same physical vehicle.
     nonisolated static func activity(forVIN vin: String, vehicleId: UUID? = nil) -> Activity<VehicleActivityAttributes>? {
-        Activity<VehicleActivityAttributes>.activities.first { activity in
-            if activity.attributes.vin == vin, !vin.isEmpty { return true }
-            guard activity.attributes.vin.isEmpty else { return false }
-            if !vin.isEmpty, activity.content.state.status.vin == vin { return true }
-            return vehicleId != nil && activity.attributes.vehicleId == vehicleId
+        let matches = Activity<VehicleActivityAttributes>.activities.filter { activity in
+            let declared = activity.attributes.vin
+            let reported = activity.content.state.status.vin
+            return matchesActivity(vin: vin, vehicleId: vehicleId, declared: declared, reported: reported,
+                                   id: activity.attributes.vehicleId)
         }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    nonisolated static func matchesActivity(vin: String, vehicleId: UUID?, declared: String,
+                                            reported: String, id: UUID) -> Bool {
+        if let vehicleId, vehicleId != id { return false }
+        guard declared.isEmpty || reported.isEmpty || declared == reported else { return false }
+        let known = declared.isEmpty ? reported : declared
+        if known.isEmpty || vin.isEmpty { return vehicleId != nil }
+        return known == vin
     }
     #endif
 
@@ -274,28 +283,37 @@ final class LiveActivityManager {
         let context = ModelContext(container)
 
         var descriptor: FetchDescriptor<BBVehicle>
-        if !vin.isEmpty {
-            descriptor = FetchDescriptor(predicate: #Predicate<BBVehicle> { $0.vin == vin })
-        } else if let vehicleId {
+        if let vehicleId {
             descriptor = FetchDescriptor(predicate: #Predicate<BBVehicle> { $0.id == vehicleId })
+        } else if !vin.isEmpty {
+            descriptor = FetchDescriptor(predicate: #Predicate<BBVehicle> { $0.vin == vin })
         } else {
             return nil
         }
-        descriptor.fetchLimit = 1
+        descriptor.fetchLimit = 2
 
-        guard let vehicle = try context.fetch(descriptor).first,
-              let account = vehicle.account else {
-            AppLogger.liveActivity.error("Vehicle or account not found for VIN: \(vin.prefix(8), privacy: .public)")
+        let matches = try context.fetch(descriptor)
+        guard matches.count == 1, let vehicle = matches.first, vehicle.isLive, !vehicle.isHidden,
+              vin.isEmpty || vehicle.vin == vin, let account = vehicle.account,
+              account.id == vehicle.accountId, !account.isDeleted, account.modelContext === context else {
+            AppLogger.liveActivity.error("Live Activity has no unique matching vehicle and account")
             return nil
         }
 
-        if vehicle.isChinaKia {
-            throw SkippedStatusRefresh()
+        let originalVIN = vehicle.vin, registration = vehicle.regId, login = account.loginKey
+        func stillMatches() -> Bool {
+            !BBAccount.offlineReview && vehicle.isLive && !vehicle.isHidden &&
+                vehicle.account === account && !account.isDeleted && account.modelContext === context &&
+                vehicle.accountId == account.id && account.loginKey == login &&
+                vehicle.vin == originalVIN && vehicle.regId == registration &&
+                !account.requiresChinaManualRefresh && !account.isSimulatedAccount
         }
+        guard stillMatches() else { throw SkippedStatusRefresh() }
         try await account.initialize(modelContext: context, deviceType: .liveActivity)
+        guard stillMatches() else { throw SkippedStatusRefresh() }
         guard let status = try await VehicleRefreshCoordinator.shared.refresh(
             vehicle, context: context, reason: .systemUpdate, cached: cached || account.regionEnum == .china
-        ) else { throw SkippedStatusRefresh() }
+        ), stillMatches() else { throw SkippedStatusRefresh() }
         return (status, VehicleSnapshot(vehicle))
     }
 
@@ -306,7 +324,9 @@ final class LiveActivityManager {
         guard AppSettings.shared.liveActivitiesEnabled else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
-        guard !vehicle.isChinaKia else {
+        guard !BBAccount.offlineReview, vehicle.isLive else { return }
+        guard let account = vehicle.account,
+              account.id == vehicle.accountId, !account.requiresChinaManualRefresh else {
             endActivity(for: vehicle)
             return
         }
@@ -402,7 +422,9 @@ final class LiveActivityManager {
         #if canImport(ActivityKit)
         guard AppSettings.shared.liveActivitiesEnabled else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        guard !vehicle.isChinaKia, let status = createStatusFromVehicle(vehicle) else { return }
+        guard !BBAccount.offlineReview, vehicle.isLive, let owner = vehicle.account,
+              owner.id == vehicle.accountId, !owner.requiresChinaManualRefresh, !owner.isSimulatedAccount,
+              let status = createStatusFromVehicle(vehicle) else { return }
 
         startOrUpdateActivity(
             for: vehicle,
@@ -436,8 +458,10 @@ final class LiveActivityManager {
 
             for _ in 1...3 {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                guard !vehicle.isChinaKia, let account = vehicle.account else { break }
-                try? await account.fetchAndUpdateVehicleStatus(for: vehicle, modelContext: modelContext)
+                guard !Task.isCancelled, vehicle.isLive, vehicle.account === owner, vehicle.accountId == owner.id,
+                      !owner.requiresChinaManualRefresh, !owner.isSimulatedAccount else { return }
+                try? await owner.fetchAndUpdateVehicleStatus(for: vehicle, modelContext: modelContext)
+                guard !Task.isCancelled, vehicle.isLive, vehicle.account === owner else { return }
 
                 if type == .climate && vehicle.reportedAirOn == true {
                     break

@@ -86,7 +86,7 @@ struct ErrorDetailsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .sheet(isPresented: $showDetails) {
             ErrorDetailsSheet(error: error) { showDetails = false }
                 .presentationDetents([.medium, .large])

@@ -1,5 +1,9 @@
 import Foundation
 
+@MainActor enum AppPreferences {
+    static let local = UserDefaults(suiteName: "K5Garage.Lifecycle." + UUID().uuidString)!
+}
+
 @MainActor final class UIWindow {
     let bounds = CGRect(x: 0, y: 0, width: 375, height: 812)
 }
@@ -58,12 +62,92 @@ struct VehicleCameraFraming: Equatable {
         func ack(_ revision: Int) {
             manager.receive("{\"version\":3,\"kind\":\"viewportRendered\",\"revision\":\(revision)}")
         }
-        show(rect)
-        if scenario != "missing-ready" {
+        func display(_ mode: VehicleModelMode, splash: Bool) {
+            manager.update(window: window, rect: rect, visible: mode.allowsUnity(launchSplashVisible: splash),
+                           engineRunning: false)
+        }
+        func model(_ mode: VehicleModelMode = .scene, in host: UIWindow? = nil) -> VehicleModelMode.Display {
+            mode.display(unityAvailable: manager.available && manager.canRender(in: ObjectIdentifier(host ?? window)),
+                         presenting: manager.isPresenting(in: ObjectIdentifier(host ?? window)))
+        }
+        if scenario == "launch-mode" {
+            display(.scene, splash: true)
+            check(model() == .waitingForFrame, "3D selection survives the splash fade without showing artwork")
+            display(.image, splash: true)
+            display(.image, splash: false)
+            check(model(.image) == .image, "explicit 2D uses artwork immediately")
+            check(VehicleModelMode.scene.display(unityAvailable: false, presenting: false) == .image,
+                  "missing Unity uses artwork immediately")
+            check(UnityNativeHost.starts == 0, "neither splash nor 2D starts the player")
+        }
+        if scenario == "splash-race" {
+            for index in 0..<60 {
+                let mode: VehicleModelMode = index.isMultiple(of: 3) ? .image : .scene
+                manager.update(window: window, rect: index.isMultiple(of: 4) ? nil : rect,
+                               visible: mode.allowsUnity(launchSplashVisible: true),
+                               engineRunning: false, appActive: index.isMultiple(of: 2))
+                ack(index)
+                check(UnityNativeHost.starts == 0 && !manager.presenting, "covered home stays parked")
+                check(model(mode) == (mode == .scene ? .waitingForFrame : .image), "splash keeps the chosen model")
+            }
+            manager.update(window: window, rect: rect, visible: true, engineRunning: false, appActive: false)
+            check(UnityNativeHost.starts == 0, "dismissal while inactive must wait for the foreground")
+        }
+        display(.scene, splash: false)
+        check(model() == .waitingForFrame, "starting Unity does not display a model")
+        if scenario != "missing-ready" && scenario != "stalled-start" {
             manager.receive(#"{"version":3,"kind":"ready"}"#)
             check(UnityNativeHost.latestRevision == 1, "send viewport after Ready")
         }
         switch scenario {
+        case "splash-race":
+            let first = UnityNativeHost.latestRevision
+            display(.scene, splash: true)
+            ack(first)
+            check(!manager.presenting && UnityNativeHost.paused, "late first frame cannot uncover the home")
+            manager.update(window: window, rect: nil, visible: true, engineRunning: false)
+            check(!manager.presenting, "no reuse before a new layout")
+            show(rect.offsetBy(dx: 0, dy: 4))
+            let fresh = UnityNativeHost.latestRevision
+            check(fresh > first, "layout after dismissal has its own revision")
+            ack(first)
+            check(model() == .waitingForFrame, "stale viewport stays covered without showing 2D")
+            ack(fresh)
+            check(model() == .scene && UnityNativeHost.presentations == 1, "first matching frame is displayed once")
+            display(.scene, splash: true)
+            manager.update(window: window, rect: nil, visible: false, engineRunning: false, appActive: false)
+            display(.scene, splash: true)
+            ack(fresh)
+            check(UnityNativeHost.paused && !manager.presenting, "background round trip keeps the overlay opaque")
+            display(.image, splash: false)
+            check(UnityNativeHost.paused && !manager.presenting, "2D remains selected after dismissal")
+        case "launch-mode":
+            check(model() == .waitingForFrame, "Ready alone cannot reveal a model")
+            display(.image, splash: false)
+            ack(1)
+            check(UnityNativeHost.paused && !manager.presenting, "late first frame stays hidden in 2D")
+            display(.scene, splash: false)
+            check(model() == .waitingForFrame, "resuming without a cached frame")
+            ack(UnityNativeHost.latestRevision)
+            check(model() == .scene, "3D after first frame")
+            check(model(in: UIWindow()) == .image, "another window uses artwork instead of waiting forever")
+            check(model(.image) == .image, "2D selection wins over a previously rendered frame")
+            for _ in 0..<5 {
+                display(.image, splash: false)
+                ack(UnityNativeHost.latestRevision)
+                check(UnityNativeHost.paused && !manager.presenting, "2D parks the active window")
+                display(.scene, splash: false)
+                check(!UnityNativeHost.paused && manager.presenting, "reuse confirmed 3D frame")
+            }
+        case "console":
+            for (position, speed, origin, cancelled, expected): (CGFloat, CGFloat, CGFloat, Bool, CGFloat) in [
+                (0.49, 0, 0, false, 0), (0.51, 0, 0, false, 1),
+                (0.26, 500, 0, false, 1), (0.74, -500, 1, false, 0),
+                (0.98, 700, 0, true, 0), (0.12, -800, 1, true, 1)
+            ] {
+                check(VehiclePullTransition.destination(progress: position, velocity: speed,
+                      origin: origin, cancelled: cancelled) == expected, "gesture destination")
+            }
         case "mirror-state":
             ack(UnityNativeHost.latestRevision)
             let other = UIWindow()
@@ -122,9 +206,22 @@ struct VehicleCameraFraming: Equatable {
         case "missing-ready", "missing-frame":
             try await Task.sleep(for: .seconds(27))
             check(!manager.failed && !UnityNativeHost.paused, "late renderer can recover")
-            if scenario == "missing-ready" { manager.receive(#"{"version":3,"kind":"ready"}"#) }
+            check(model() == .waitingForFrame, "a slow player does not cause a 2D flash")
+            if scenario == "missing-ready" {
+                manager.receive(#"{"version":3,"kind":"ready"}"#)
+            } else {
+                check(UnityNativeHost.latestRevision == 2, "retry requests another render acknowledgement")
+                ack(1)
+                check(model() == .waitingForFrame, "stale reply cannot complete the retry")
+            }
             ack(UnityNativeHost.latestRevision)
-            check(manager.presenting, "late first frame presents")
+            check(model() == .scene, "late first frame presents")
+        case "stalled-start", "stalled-frame":
+            try await Task.sleep(for: .seconds(31))
+            check(manager.failed && model() == .image && UnityNativeHost.paused, "unresponsive startup ends in 2D")
+            manager.receive(#"{"version":3,"kind":"ready"}"#)
+            ack(1)
+            check(model() == .image && UnityNativeHost.presentations == 0, "no late switch after fallback")
         case "places":
             typealias Place = VehicleRenderBridge.Place
             let suite = "PlaceTest-" + UUID().uuidString
@@ -237,6 +334,48 @@ struct VehicleCameraFraming: Equatable {
             UnityNativeHost.allowPresentation = false
             ack(UnityNativeHost.latestRevision)
             check(manager.failed && !manager.presenting && UnityNativeHost.paused, "native presentation failure is reported")
+            check(model() == .image, "presentation failure falls back to artwork")
+        case "scene-fails":
+            manager.receive(#"{"version":3,"kind":"failed","detail":"Scene unavailable"}"#)
+            ack(UnityNativeHost.latestRevision)
+            check(model() == .image && UnityNativeHost.paused, "failed scene ignores a late frame and stays in 2D")
+        case "inactive-first-frame":
+            let original = UnityNativeHost.latestRevision
+            manager.update(window: window, rect: rect, visible: true, engineRunning: false, appActive: false)
+            ack(original)
+            check(!manager.presenting && UnityNativeHost.presentations == 0, "no first frame while inactive")
+            show(rect)
+            let afterResume = UnityNativeHost.latestRevision
+            check(afterResume > original && !manager.presenting, "resume requests its own frame")
+            ack(original)
+            check(!manager.presenting, "an old ack cannot reveal the window")
+            ack(afterResume)
+            ack(afterResume)
+            check(manager.presenting && UnityNativeHost.presentations == 1, "one presentation after resume")
+        case "second-window":
+            let other = UIWindow()
+            check(model(in: other) == .image, "secondary window uses a native model before the first ack")
+            manager.update(window: other, rect: rect, visible: true, engineRunning: true)
+            ack(UnityNativeHost.latestRevision)
+            check(model() == .scene && model(in: other) == .image, "presentation belongs to the original window")
+            manager.detach(window: other)
+            check(manager.presenting && !UnityNativeHost.paused, "secondary detach cannot park the player")
+            manager.detach(window: window)
+            manager.update(window: other, rect: rect, visible: true, engineRunning: true)
+            check(model(in: other) == .image && UnityNativeHost.paused, "a parked owner cannot move between windows")
+            show(rect)
+            check(model() == .scene && UnityNativeHost.starts == 1, "original owner can resume")
+        case "empty-garage":
+            ack(UnityNativeHost.latestRevision)
+            manager.update(window: window, rect: nil, visible: true, engineRunning: false)
+            check(manager.presenting, "one layout pass without a slot preserves the scene")
+            manager.update(window: window, rect: nil, visible: false, engineRunning: false)
+            check(!manager.presenting && UnityNativeHost.paused, "an empty garage releases the scene")
+            manager.update(window: window, rect: nil, visible: true, engineRunning: false)
+            check(!manager.presenting, "missing layout cannot resurrect an old slot")
+            show(rect)
+            ack(UnityNativeHost.latestRevision)
+            check(manager.presenting, "a new layout can show the model again")
         case "app-resign-resume":
             ack(UnityNativeHost.latestRevision)
             check(manager.presenting && UnityNativeHost.hideCount == 0, "initial presentation")

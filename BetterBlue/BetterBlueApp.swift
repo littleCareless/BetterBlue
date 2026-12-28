@@ -20,13 +20,18 @@ extension Notification.Name {
 
 @main
 struct BetterBlueApp: App {
+    /// An opt-in, in-memory garage for on-device layout checks. Never open the
+    /// persistent store, publish a fake car to widgets, or schedule a receipt check.
+    static var offlineReview: Bool { BBAccount.offlineReview }
+
     @Environment(\.scenePhase) private var reservationPhase
-    @AppStorage("profileAppearance") private var appearance = "system"
-    @AppStorage(KiaSplashDefaults.enabledKey) private var splashEnabled = true
+    @AppStorage("profileAppearance", store: AppPreferences.local) private var appearance = "system"
+    @AppStorage(KiaSplashDefaults.enabledKey, store: AppPreferences.local) private var splashEnabled = true
     @State private var showingSplash = BetterBlueApp.shouldShowLaunchSplash()
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     private static func shouldShowLaunchSplash() -> Bool {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let bypassFlags = [
             "-SkipSplash", "-VehicleDay", "-VehicleNight", "-VehicleHomeBottom",
@@ -35,7 +40,8 @@ struct BetterBlueApp: App {
         if args.contains(where: { bypassFlags.contains($0) || $0.hasPrefix("k5-") }) {
             return false
         }
-        let defaults = UserDefaults.standard
+        #endif
+        let defaults = AppPreferences.local
         if defaults.object(forKey: KiaSplashDefaults.enabledKey) == nil {
             return true
         }
@@ -58,6 +64,29 @@ struct BetterBlueApp: App {
     }
 
     let containerResult: ContainerResult = {
+        #if DEBUG
+        if BetterBlueApp.offlineReview {
+            do {
+                let container = try ModelContainer(
+                    for: BBVehicle.self, BBAccount.self, BBHTTPLog.self, ClimatePreset.self,
+                    configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+                )
+                let account = BBAccount(username: "demo@localhost", password: "", refreshToken: "",
+                                        pin: "", brand: .fake, region: .china)
+                let car = SimulatedK5.make(accountId: account.id)
+                car.location = nil
+                car.lastSuccessfulStatusFetch = .now
+                let context = container.mainContext
+                context.insert(account)
+                context.insert(car)
+                car.account = account
+                try context.save()
+                return .ready(container)
+            } catch {
+                return .failed("无法创建离线演示车库")
+            }
+        }
+        #endif
         // Configure BetterBlueKit to use OSLog via AppLogger
         BBLogger.sink = OSLogSink.shared
         RemoteControlAuth.publishCurrentPreference()
@@ -88,6 +117,7 @@ struct BetterBlueApp: App {
             cleanupDuplicateAccounts(container: container)
             cleanupDuplicateVehicles(container: container)
             cleanupOrphanedClimatePresets(container: container)
+            SimulatedK5.upgradeLegacyCars(in: container.mainContext)
 
             return .ready(container)
         } catch {
@@ -100,26 +130,35 @@ struct BetterBlueApp: App {
         WindowGroup {
             switch containerResult {
             case .ready(let container):
+                let coveringHome = showingSplash && splashEnabled
                 ZStack {
                     rootView(in: container)
-                    if showingSplash && splashEnabled {
+                        .environment(\.launchSplashVisible, coveringHome)
+                        .allowsHitTesting(!coveringHome)
+                        .accessibilityHidden(coveringHome)
+                    if coveringHome {
                         KiaSplashView {
                             showingSplash = false
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
                         .zIndex(100)
-                        .transition(.opacity)
+                        .transition(.identity)
                     }
                 }
+                .defaultAppStorage(AppPreferences.local)
                 .tint(DSColor.accent)
                 .modifier(PhoneAppearanceSync(mode: appearance))
                 .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
                     .onAppear { AppContainer.current = container }
                     .onChange(of: reservationPhase, initial: true) { _, phase in
+                        guard !Self.offlineReview else { return }
                         ReservationAutoCheck.shared.sceneChanged(phase)
                     }
-                    .onAppear { runCommandWatcherSelfTest() }
                     #if DEBUG
+                    .onAppear { runCommandWatcherSelfTest() }
                     .task {
+                        guard !Self.offlineReview else { return }
                         let arguments = ProcessInfo.processInfo.arguments
                         let nccwOnly = arguments.contains("k5-nccw-probe")
                         if arguments.contains("k5-binding-check") {
@@ -139,9 +178,7 @@ struct BetterBlueApp: App {
                         }
                     }
                     #endif
-                    .onOpenURL { url in
-                        handleDeepLink(url)
-                    }
+                    .modifier(WindowDeepLinks(covered: coveringHome))
                     .modelContainer(container)
             case .failed(let reason):
                 ContainerFailureView(reason: reason)
@@ -152,7 +189,11 @@ struct BetterBlueApp: App {
     @ViewBuilder
     private func rootView(in container: ModelContainer) -> some View {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("k5-nccw-score-ui") {
+        if Self.offlineReview {
+            MainView()
+        } else if ProcessInfo.processInfo.arguments.contains("-CheckSyncDiagnostics") {
+            NavigationStack { DiagnosticInfoView() }
+        } else if ProcessInfo.processInfo.arguments.contains("k5-nccw-score-ui") {
             let vehicles = (try? container.mainContext.fetch(FetchDescriptor<BBVehicle>())) ?? []
             let eligible = vehicles.filter {
                 !$0.isHidden && $0.account?.brandEnum == .kia && $0.account?.regionEnum == .china
@@ -256,13 +297,12 @@ struct BetterBlueApp: App {
         }
         _ = try? APIDiagnosticsView.writeHandoffReport(rows)
     }
-    #endif
 
     /// 调试钩子：-TestCommandWatcher
     /// 用一个**已成立**的条件（车门已上锁）验证「轮询 → 状态确认 → 本地通知」链路，
     /// 不发送任何车辆命令。
     private func runCommandWatcherSelfTest() {
-        #if DEBUG
+        guard !Self.offlineReview else { return }
         if ProcessInfo.processInfo.arguments.contains("-TestReservationReceipt"), let context = deepLinkContext {
             let cars = ((try? context.fetch(FetchDescriptor<BBVehicle>())) ?? []).filter { !$0.isHidden && $0.isChinaKia }
             guard cars.count == 1, let car = cars.first, let account = car.account else { return }
@@ -289,7 +329,7 @@ struct BetterBlueApp: App {
                 }
                 let report: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date()),
                     "scheduled": pending, "removed": removed, "delivered": delivered,
-                    "reservation": schedule, "records": result?.rawValue ?? "ERROR"]
+                    "reservation": schedule, "records": result?.evidence.rawValue ?? "ERROR"]
                 try? JSONSerialization.data(withJSONObject: report).write(to:
                     URL.documentsDirectory.appendingPathComponent("reservation-receipt.json"), options: .atomic)
             }
@@ -346,7 +386,6 @@ struct BetterBlueApp: App {
             }
             return
         }
-        #endif
         guard ProcessInfo.processInfo.arguments.contains("-TestCommandWatcher") else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
@@ -372,6 +411,55 @@ struct BetterBlueApp: App {
         }
     }
 
+    private var deepLinkContext: ModelContext? {
+        if case .ready(let container) = containerResult {
+            return container.mainContext
+        }
+        return nil
+    }
+    #endif
+}
+
+// Keep the prompt in the window that received the URL. The App's scenePhase
+// aggregates all windows, even when this window is in the background.
+private struct WindowDeepLinks: ViewModifier {
+    private static let offlineReview = BetterBlueApp.offlineReview
+    let covered: Bool
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var phase
+    @State private var climate = ClimateLinkGate()
+
+    func body(content: Content) -> some View {
+        let prompt = climate.pending
+        return content
+            .onOpenURL { url in
+                guard !Self.offlineReview else { return }
+                handleDeepLink(url)
+            }
+            .onChange(of: phase, initial: true) { _, next in climate.sceneChanged(next) }
+            .onDisappear { climate.cancel() }
+            .alert(prompt?.selection == nil ? "启动链接已失效" : "确认远程启动发动机？",
+                   isPresented: Binding(
+                       get: { phase == .active && !covered && prompt != nil },
+                       set: { if !$0, let prompt { climate.presentationEnded(prompt.id) } }
+                   ), presenting: prompt) { prompt in
+                if prompt.selection != nil {
+                    Button("取消", role: .cancel) { climate.dismiss(prompt.id) }
+                    Button("确认启动发动机", role: .destructive) {
+                        climate.confirm(prompt.id, in: context)
+                    }
+                } else {
+                    Button("好", role: .cancel) { climate.dismiss(prompt.id) }
+                }
+            } message: { prompt in
+                if let choice = prompt.selection {
+                    Text("\(choice.vehicleName)（车架号末六位 \(prompt.link.vin.suffix(6))）· \(choice.presetName)\n\(choice.summary)\n请确认车辆在室外通风处，车内无人及宠物。")
+                } else {
+                    Text("请在应用内重新选择车辆和空调场景，未发送指令。")
+                }
+            }
+    }
+
     private func handleDeepLink(_ url: URL) {
         if let profile = ChinaBrandProfile.matching(url) {
             // Viewer links only open the app. Never trust external query parameters as commands.
@@ -380,84 +468,237 @@ struct BetterBlueApp: App {
         }
         guard url.scheme == "betterblue" else { return }
 
-        let pathComponents = url.pathComponents.dropFirst() // Drop the leading "/"
+        if url.host == "vehicle" {
+            climate.dismiss()
+            NotificationCenter.default.post(name: .selectVehicle, object: VehicleHomeLink(url))
+        } else if let link = LegacyClimateLink(url) {
+            climate.open(link, in: context)
+        }
+    }
+}
 
-        if url.host == "vehicle",
-           let vin = pathComponents.first {
-            BBLogger.info(.app, "[SVI] handleDeepLink posting .selectVehicle vin=\(vin)")
-            NotificationCenter.default.post(
-                name: .selectVehicle,
-                object: vin,
-                userInfo: ["control": URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "control" })?.value ?? ""],
-            )
-        } else if url.host == "startClimate",
-                  let vin = pathComponents.first {
-            // Handle climate start from Control Center
-            let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            let presetId = queryItems?.first(where: { $0.name == "presetId" })?.value.flatMap { UUID(uuidString: $0) }
-            let presetName = queryItems?.first(where: { $0.name == "presetName" })?.value
-            let presetIcon = queryItems?.first(where: { $0.name == "presetIcon" })?.value
+/// A widget opens a confirmation sheet. A link never supplies an action to send.
+/// VIN-only notifications from older releases must resolve unambiguously, even
+/// when one of the matching accounts has hidden its copy of the vehicle.
+struct VehicleHomeLink {
+    let vin: String
+    let vehicleID: UUID?
+    let accountID: UUID?
+    let control: String?
 
-            handleStartClimate(vin: vin, presetId: presetId, presetName: presetName, presetIcon: presetIcon)
+    init?(notificationVIN vin: String) {
+        guard !vin.isEmpty else { return nil }
+        self.vin = vin
+        vehicleID = nil
+        accountID = nil
+        control = nil
+    }
+
+    init?(_ url: URL) {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "betterblue", parts.host == "vehicle", parts.path.hasPrefix("/"),
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil else { return nil }
+        let vin = String(parts.path.dropFirst())
+        let items = parts.queryItems ?? []
+        guard !vin.isEmpty, vin.count <= 128,
+              vin.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              Set(items.map(\.name)).count == items.count,
+              items.allSatisfy({ ["vehicleID", "accountID", "control"].contains($0.name) && $0.value?.isEmpty == false })
+        else { return nil }
+        func item(_ key: String) -> String? { items.first { $0.name == key }?.value }
+        if item("vehicleID") != nil || item("accountID") != nil {
+            guard let vehicle = item("vehicleID").flatMap(UUID.init(uuidString:)),
+                  let owner = item("accountID").flatMap(UUID.init(uuidString:)) else { return nil }
+            vehicleID = vehicle
+            accountID = owner
+        } else {
+            vehicleID = nil
+            accountID = nil
+        }
+        self.vin = vin
+        control = item("control")
+    }
+
+    @MainActor func resolve(in context: ModelContext) -> BBVehicle? {
+        let requested = vin
+        var descriptor: FetchDescriptor<BBVehicle>
+        if let id = vehicleID {
+            descriptor = FetchDescriptor(predicate: #Predicate { $0.id == id })
+        } else {
+            descriptor = FetchDescriptor(predicate: #Predicate { $0.vin == requested })
+        }
+        descriptor.fetchLimit = 2
+        guard let matches = try? context.fetch(descriptor), matches.count == 1,
+              let car = matches.first, car.isLive, !car.isHidden, car.vin == requested,
+              car.modelContext === context, let owner = car.account, owner.modelContext === context,
+              !owner.isDeleted, owner.id == car.accountId,
+              accountID == nil || owner.id == accountID else { return nil }
+        return car
+    }
+}
+
+/// The old Control Center sender always supplied a preset ID. Its optional
+/// display strings are untrusted and must never describe the actual command.
+private struct LegacyClimateLink {
+    let vin: String
+    let presetID: UUID
+
+    init?(_ url: URL) {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "betterblue", parts.host == "startClimate",
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+              parts.path.hasPrefix("/"), let items = parts.queryItems,
+              items.allSatisfy({ ["presetId", "presetName", "presetIcon"].contains($0.name) }) else { return nil }
+        let vin = String(parts.path.dropFirst())
+        let ids = items.filter { $0.name == "presetId" }
+        guard !vin.isEmpty, vin.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+              ids.count == 1, let value = ids.first?.value, let id = UUID(uuidString: value) else { return nil }
+        self.vin = vin
+        presetID = id
+    }
+
+    // No SwiftData objects in the alert. Re-read the binding before starting
+    // authentication and again before the authenticated write.
+    struct Selection: Equatable {
+        let vehicleID, accountID: UUID
+        let vehicleRow, accountRow: PersistentIdentifier
+        let registration, loginKey: String
+        let region: Region
+        let vehicleName: String
+        let presetRow: PersistentIdentifier?
+        let presetName, presetIcon: String
+        let options: ClimateOptions
+
+        var summary: String {
+            if region == .china { return options.kiaSceneSummary }
+            return options.climate ? "启动发动机并开启空调" : "仅启动发动机"
         }
     }
 
-    /// Resolves the deep-link `ModelContext`. Returns nil when the
-    /// container couldn't be created at launch — in that case the
-    /// app is showing `ContainerFailureView`, so there's nothing
-    /// useful we can do with the deep link anyway.
-    private var deepLinkContext: ModelContext? {
-        if case .ready(let container) = containerResult {
-            return container.mainContext
+    @MainActor
+    func resolve(in context: ModelContext) -> (selection: Selection, vehicle: BBVehicle, account: BBAccount)? {
+        let vin = self.vin
+        let descriptor = FetchDescriptor<BBVehicle>(predicate: #Predicate { $0.vin == vin })
+        guard let cars = try? context.fetch(descriptor), cars.count == 1, let car = cars.first,
+              car.isLive, car.modelContext === context, car.vin == vin, !car.isHidden,
+              !car.regId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let account = car.account, !account.isDeleted, account.modelContext === context,
+              account.id == car.accountId, account.safeVehicles.contains(where: { $0 === car }),
+              !account.isSimulatedAccount, account.brand == account.brandEnum.rawValue,
+              account.region == account.regionEnum.rawValue,
+              (!account.requiresChinaManualRefresh && account.regionEnum != .china)
+                  || account.canUseChinaServices else { return nil }
+
+        let presets = car.safeClimatePresets
+        let preset: ClimatePreset?
+        if presetID == car.id {
+            // ClimatePresetEntity only emits this synthetic ID for a car with no saved scenes.
+            guard presets.isEmpty else { return nil }
+            preset = nil
+        } else {
+            let matches = presets.filter {
+                !$0.isDeleted && $0.modelContext === context && $0.vehicle === car && $0.id == presetID
+            }
+            guard matches.count == 1 else { return nil }
+            preset = matches[0]
         }
-        return nil
+        let selection = Selection(
+            vehicleID: car.id, accountID: account.id,
+            vehicleRow: car.persistentModelID, accountRow: account.persistentModelID,
+            registration: car.regId, loginKey: account.loginKey, region: account.regionEnum,
+            vehicleName: car.displayName, presetRow: preset?.persistentModelID,
+            presetName: preset?.name ?? "默认预设", presetIcon: preset?.iconName ?? "fan",
+            options: preset?.climateOptions ?? ClimateOptions(preferredUnits: AppSettings.shared.preferredTemperatureUnit)
+        )
+        return (selection, car, account)
+    }
+}
+
+@MainActor
+@Observable
+private final class ClimateLinkGate {
+    struct Prompt: Identifiable {
+        let id = UUID()
+        let link: LegacyClimateLink
+        let selection: LegacyClimateLink.Selection?
     }
 
-    private func handleStartClimate(vin: String, presetId: UUID?, presetName: String?, presetIcon: String?) {
-        Task { @MainActor in
+    private static weak var owner: ClimateLinkGate?
+    private(set) var pending: Prompt?
+    private var active = false
+    private var submission: Task<Void, Never>?
+
+    func open(_ link: LegacyClimateLink, in context: ModelContext) {
+        guard Self.owner == nil, !BetterBlueApp.offlineReview else { return }
+        Self.owner = self
+        pending = Prompt(link: link, selection: link.resolve(in: context)?.selection)
+    }
+
+    // SwiftUI can reset the binding as part of the button action. Give the
+    // action this turn to consume its token, and never clear a newer prompt.
+    func presentationEnded(_ id: UUID) {
+        Task { @MainActor in dismiss(id) }
+    }
+
+    func dismiss(_ id: UUID? = nil) {
+        guard pending != nil, id == nil || id == pending?.id else { return }
+        pending = nil
+        Self.owner = nil
+    }
+
+    func sceneChanged(_ phase: ScenePhase) {
+        active = phase == .active
+        if phase == .background { cancel() }
+    }
+
+    func cancel() {
+        active = false
+        dismiss()
+        submission?.cancel()
+    }
+
+    private func checked(_ prompt: Prompt, in context: ModelContext) throws -> (BBVehicle, BBAccount) {
+        try Task.checkCancellation()
+        guard active, UIApplication.shared.applicationState == .active,
+              UIApplication.shared.isProtectedDataAvailable, !BetterBlueApp.offlineReview else { throw CancellationError() }
+        // A preset edited in another context can still have its old values in
+        // the main context's loaded relationship. Check both views of the store.
+        guard let approved = prompt.selection,
+              let current = prompt.link.resolve(in: context), current.selection == approved,
+              prompt.link.resolve(in: ModelContext(context.container))?.selection == approved else {
+            throw APIError(message: "车辆或空调场景已变更，请重新选择。")
+        }
+        return (current.vehicle, current.account)
+    }
+
+    func confirm(_ id: UUID, in context: ModelContext) {
+        guard let prompt = pending, prompt.id == id, let choice = prompt.selection, active else { return }
+        pending = nil
+        submission = Task { @MainActor in
+            defer { submission = nil; Self.owner = nil }
+            let vin = prompt.link.vin
             do {
-                guard let context = deepLinkContext else { return }
-
-                var descriptor = FetchDescriptor<BBVehicle>(predicate: #Predicate { $0.vin == vin })
-                descriptor.fetchLimit = 1
-
-                guard let vehicle = try? context.fetch(descriptor).first,
-                      let account = vehicle.account else {
-                    AppLogger.app.error("DeepLink: Vehicle not found for startClimate: \(vin)")
-                    CommandNotification.failure("启动空调失败", "找不到车辆（VIN \(vin)）", vin: vin)
-                    return
-                }
-
-                // Get climate options from preset if available
-                var options: ClimateOptions?
-                if let presetId {
-                    let presetPredicate = #Predicate<ClimatePreset> { $0.id == presetId }
-                    let presetDescriptor = FetchDescriptor(predicate: presetPredicate)
-                    if let preset = try? context.fetch(presetDescriptor).first {
-                        options = preset.climateOptions
-                    }
-                }
-
-                let preset = presetName ?? "default"
-                AppLogger.app.info("DeepLink: Starting climate for \(vehicle.displayName) with preset: \(preset)")
+                let (vehicle, account) = try checked(prompt, in: context)
                 try await account.startClimate(
-                    vehicle,
-                    options: options,
-                    modelContext: context,
-                    presetName: presetName,
-                    presetIcon: presetIcon
+                    vehicle, options: choice.options, modelContext: context,
+                    presetName: choice.presetName, presetIcon: choice.presetIcon,
+                    preflight: { _ = try self.checked(prompt, in: context) }
                 )
-                AppLogger.app.info("DeepLink: climate command accepted for \(vehicle.displayName)")
-                // 不在"命令已发送"时通知，改为等车辆真实状态确认后再通知（与官方一致）
+                // BBAccount owns China receipts. Never poll China vehicle status.
+                guard choice.region != .china, !Task.isCancelled, vehicle.isLive,
+                      vehicle.account === account, vehicle.regId == choice.registration,
+                      !account.isDeleted, account.modelContext === context,
+                      !account.requiresChinaManualRefresh, !account.isSimulatedAccount else { return }
                 CommandCompletionWatcher.watch(
                     vehicle: vehicle,
                     modelContext: context,
                     expected: { $0.climateStatus.airControlOn },
                     successTitle: "车辆已启动",
-                    successBody: "\(vehicle.displayName)：\(presetName ?? "默认预设")",
+                    successBody: "\(choice.vehicleName)：\(choice.presetName)",
                     timeoutBody: "命令已发送，但车辆暂未回报启动状态"
                 )
+            } catch is CancellationError {
+                return
             } catch {
                 AppLogger.app.error("DeepLink: Failed to start climate: \(error)")
                 if let apiError = error as? APIError,
@@ -487,6 +728,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        if BetterBlueApp.offlineReview { return true }
         ReservationAutoCheck.shared.register()
         NotificationCenter.default.addObserver(
             self, selector: #selector(showCommandRejection(_:)), name: .kiaCommandRejected, object: nil
@@ -506,15 +748,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             window.onExpiration = { task.cancel() }
             return task
         }
-        ReceiptExecution.notify = { [weak self] title, result in await self?.commandResult(title, result) }
+        ReceiptExecution.notify = { [weak self] title, result, detail in await self?.commandResult(title, result, detail) }
         UNUserNotificationCenter.current().delegate = self
         SystemDiagnostics.shared.start()
         SyncBackgroundGuard.shared.start()
 
         // Request notification permissions and register for remote notifications
         Task {
+            #if DEBUG
             // 调试启动参数：-SkipNotificationPrompt 跳过通知授权弹窗（用于 UI 自动化验证）
             guard !ProcessInfo.processInfo.arguments.contains("-SkipNotificationPrompt") else { return }
+            #endif
             let notificationCenter = UNUserNotificationCenter.current()
             let granted = try? await notificationCenter.requestAuthorization(options: [.alert, .sound, .badge])
             AppLogger.push.info("AppDelegate: Notification permissions granted: \(granted ?? false)")
@@ -547,6 +791,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        if BetterBlueApp.offlineReview { completionHandler(.noData); return }
         AppLogger.push.info("Received remote notification")
         // Taken here, synchronously, where background time is still
         // guaranteed. Pushes are when the app runs in the background, and
@@ -609,21 +854,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     private weak var transmissionToast: UIView?
 
-    private func commandResult(_ title: String, _ result: String) async {
-        let message: String
+    private func commandResult(_ title: String, _ result: String, _ detail: String?) async {
+        var message: String
         switch result {
         case "SUCCESS": message = "服务端记录显示「\(title)」成功"
         case "FAIL": message = "服务端记录显示「\(title)」失败"
         case "TIMEOUT": message = "未及时收到「\(title)」结果，请核对车辆状态"
         default: message = "无法查询「\(title)」结果，请核对车辆状态"
         }
+        if let detail, !detail.isEmpty { message += "\n" + detail }
         let content = UNMutableNotificationContent()
         content.title = "远程控制结果"
+        if result == "FAIL" { content.userInfo["commandFailure"] = true }
         content.body = message
         content.sound = .default
         let request = UNNotificationRequest(identifier: "start-" + UUID().uuidString, content: content, trigger: nil)
         do { try await UNUserNotificationCenter.current().add(request) }
         catch { AppLogger.push.error("无法提交启动结果通知") }
+        if result == "FAIL", Self.presentAlert(title: "远程控制失败", message: message) { return }
         showTransmission(Notification(name: .kiaCommandSent, object: message))
     }
 
@@ -697,6 +945,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let request = response.notification.request
+        if request.identifier.hasPrefix("start-"), request.content.userInfo["commandFailure"] as? Bool == true {
+            let body = request.content.body
+            Task { @MainActor in
+                _ = Self.presentAlert(title: "远程控制失败", message: body)
+            }
+            completionHandler()
+            return
+        }
         if !(request.trigger is UNPushNotificationTrigger), request.identifier.hasPrefix("reservation-") {
             UserDefaults.standard.set(request.identifier, forKey: "pendingReservationNotification")
             completionHandler()
@@ -706,9 +962,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         // Project the Sendable bits out before crossing the actor
         // boundary — `UNNotificationResponse` itself isn't Sendable.
         if let vin = response.notification.request.content.userInfo["vin"] as? String {
-            let notificationId = response.notification.request.identifier
             Task { @MainActor in
-                BBLogger.info(.app, "[SVI] push-notification tap posting .selectVehicle vin=\(vin) (notificationId=\(notificationId))")
+                guard !BetterBlueApp.offlineReview else { return }
                 NotificationCenter.default.post(name: .selectVehicle, object: vin)
             }
         }
@@ -906,7 +1161,11 @@ enum CommandNotification {
 @MainActor
 enum CommandCompletionWatcher {
     /// 每车只允许一个监视任务，避免重复通知
-    private static var running: [String: Task<Void, Never>] = [:]
+    private struct Owner: Hashable {
+        let account: UUID
+        let vehicle: UUID
+    }
+    private static var running: [Owner: (id: UUID, task: Task<Void, Never>)] = [:]
 
     static func watch(
         vehicle: BBVehicle,
@@ -919,46 +1178,46 @@ enum CommandCompletionWatcher {
         pollIntervalSeconds: Int = 10,
         timeoutSeconds: Int = 180
     ) {
+        guard !BBAccount.offlineReview, vehicle.isLive, let account = vehicle.account,
+              account.id == vehicle.accountId, !account.isSimulatedAccount, !account.requiresChinaManualRefresh else { return }
+        let key = Owner(account: account.id, vehicle: vehicle.id)
+        guard running[key] == nil else { return }
         let vin = vehicle.vin
-        if vehicle.isChinaKia {
-            return
-        }
-        guard running[vin] == nil else {
-            BBLogger.info(.app, "CommandCompletionWatcher: already watching \(vin.prefix(8))")
-            return
-        }
-        running[vin] = Task { @MainActor in
-            defer { running[vin] = nil }
-            BBLogger.info(.app, "CommandCompletionWatcher: start \(vin.prefix(8))")
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer { if running[key]?.id == id { running[key] = nil } }
+            func current() -> Bool {
+                !Task.isCancelled && vehicle.isLive && vehicle.account === account &&
+                    vehicle.accountId == key.account && vehicle.id == key.vehicle && vehicle.vin == vin &&
+                    !account.isSimulatedAccount && !account.requiresChinaManualRefresh
+            }
 
             try? await Task.sleep(for: .seconds(initialDelaySeconds))
 
             let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
             while Date() < deadline {
-                if Task.isCancelled { return }
-                guard vehicle.isLive, vehicle.account != nil else { return }
+                guard current() else { return }
 
                 if let status = try? await VehicleRefreshCoordinator.shared.refresh(
                     vehicle, context: modelContext, reason: .remoteCommandCompleted
                 ) {
-                    if expected(status) {
-                        BBLogger.info(.app, "CommandCompletionWatcher: confirmed \(vin.prefix(8))")
+                    if current(), expected(status) {
                         CommandNotification.success(successTitle, successBody, vin: vin)
                         return
                     }
                 }
                 try? await Task.sleep(for: .seconds(pollIntervalSeconds))
             }
-            BBLogger.info(.app, "CommandCompletionWatcher: timeout \(vin.prefix(8))")
-            if let timeoutBody {
+            if current(), let timeoutBody {
                 CommandNotification.pending(successTitle, timeoutBody, vin: vin)
             }
         }
+        running[key] = (id, task)
     }
 
-    static func cancel(vin: String) {
-        running[vin]?.cancel()
-        running[vin] = nil
+    static func cancel(vehicle: BBVehicle) {
+        let key = Owner(account: vehicle.accountId, vehicle: vehicle.id)
+        running.removeValue(forKey: key)?.task.cancel()
     }
 }
 
@@ -1123,13 +1382,13 @@ final class ReservationAutoCheck {
             current = latest
             current.lastAutomaticAttempt = Date.now
             current.automaticFailure = result == nil
-            if let result { current.observe(result) }
+            if let result { current.apply(result) }
             guard cache.save(current, as: ReservationNotice.key) else { continue }
             NotificationCenter.default.post(name: Self.changed, object: nil)
             if current.nextCheck(now: .now) == nil {
                 let content = UNMutableNotificationContent()
                 content.title = "预约启动回执"
-                content.body = result?.message ?? "未能查询执行记录，请打开应用核查"
+                content.body = result.flatMap { _ in current.summary } ?? "未能查询执行记录，请打开应用核查"
                 content.sound = .default
                 let id = ReservationNotice.identifiers(current)[2]
                 try? await UNUserNotificationCenter.current().add(

@@ -35,7 +35,7 @@ struct VehicleStatusBar<Expanded: View>: View {
                 } label: {
                     header
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressStyle())
                 .disabled(!isExpandable)
 
                 if isExpanded {
@@ -113,7 +113,7 @@ struct DSStatusActionRow: View {
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: DSRadius.inset))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressStyle())
                 .disabled(action.isBusy)
             }
         }

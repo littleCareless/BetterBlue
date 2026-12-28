@@ -64,7 +64,8 @@ struct ColorSelectionView: View {
                         } label: {
                             swatch(for: option)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressStyle())
+                        .accessibilityAddTraits(option.name == resolvedSelection ? .isSelected : [])
                     }
                 }
                 .padding(.horizontal)
@@ -73,6 +74,7 @@ struct ColorSelectionView: View {
         }
         .dsSafeScrollEdges()
         .background(DSPageBackdrop())
+        .sensoryFeedback(.selection, trigger: resolvedSelection)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

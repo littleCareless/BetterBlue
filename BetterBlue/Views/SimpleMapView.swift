@@ -41,7 +41,17 @@ final class MapRecentering {
     }
 }
 
+extension BBVehicle {
+    /// (0, 0) is already excluded by coordinate. Also keep invalid fixes
+    /// out of MapKit annotations, camera positions and walking directions.
+    var mapCoordinate: CLLocationCoordinate2D? {
+        guard let coordinate, CLLocationCoordinate2DIsValid(coordinate) else { return nil }
+        return coordinate
+    }
+}
+
 struct SimpleMapView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let currentVehicle: BBVehicle?
     @Binding var mapRegion: MKCoordinateRegion
     /// Where the map tells the recenter button that the user has moved
@@ -65,7 +75,7 @@ struct SimpleMapView: View {
         // Panning and zooming only: turned or tilted, the map would bring
         // up a compass of its own where the settings button is.
         Map(position: $mapPosition, interactionModes: [.pan, .zoom]) {
-            if let vehicle = currentVehicle, let coordinate = vehicle.coordinate {
+            if let vehicle = currentVehicle, let coordinate = vehicle.mapCoordinate {
                 Annotation(vehicle.displayName, coordinate: coordinate) {
                     VehicleMapMarker(
                         vehicle: vehicle,
@@ -98,6 +108,9 @@ struct SimpleMapView: View {
         }
         .onChange(of: recentering.requests) { _, _ in
             flyHome()
+        }
+        .onChange(of: reduceMotion) {
+            if reduceMotion { updateMapPosition() }
         }
         .onDisappear {
             pilot.stop()
@@ -171,6 +184,11 @@ struct SimpleMapView: View {
     /// Takes the map back to where the app would have it, from wherever
     /// the user left it.
     private func flyHome() {
+        if reduceMotion {
+            pilot.stop()
+            mapPosition = homePosition
+            return
+        }
         guard focusesVehicle, let camera = pilot.camera else {
             // The fallback region is fitted to the view rather than
             // being a camera: there is no path to fly, so MapKit
@@ -378,12 +396,15 @@ struct VehicleMapMarker: View {
                 .overlay(
                     Image(systemName: "car.fill")
                         .foregroundColor(.white)
-                        .font(.title2),
+                        .font(.system(size: 22, weight: .semibold)),
                 )
                 .frame(width: 50, height: 50)
                 .contentShape(Circle())
+                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
                 .padding(4)
         }
+        .accessibilityLabel(Text(vehicle.displayName + "，车辆位置"))
+        .accessibilityHint("显示导航选项")
     }
 }
 

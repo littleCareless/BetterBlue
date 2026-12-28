@@ -2,6 +2,27 @@ import SwiftUI
 import UIKit
 import OSLog
 
+enum VehicleModelMode: String, CaseIterable {
+    case image = "2D"
+    case scene = "3D"
+
+    static let preferenceKey = "vehicleModelMode"
+
+    // Unity creates its own UIWindow during runEmbedded, before Swift can
+    // lower its level. Keep it out of the entire splash, including dismissal.
+    func allowsUnity(launchSplashVisible: Bool) -> Bool {
+        self == .scene && !launchSplashVisible
+    }
+
+    // The splash can temporarily prevent startup without changing the chosen model.
+    enum Display { case image, waitingForFrame, scene }
+
+    func display(unityAvailable: Bool, presenting: Bool) -> Display {
+        guard self == .scene, unityAvailable else { return .image }
+        return presenting ? .scene : .waitingForFrame
+    }
+}
+
 struct RenderScheduler {
     var thermalState: ProcessInfo.ThermalState = .nominal
     var lowPower = false
@@ -53,7 +74,7 @@ final class UnityRuntimeManager {
     private var scheduler = RenderScheduler()
 
     private init() {
-        VehicleRenderBridge.Place.migrateSelection()
+        VehicleRenderBridge.Place.migrateSelection(in: AppPreferences.local)
         refreshPowerPolicy()
     }
 
@@ -68,6 +89,15 @@ final class UnityRuntimeManager {
         return ObjectIdentifier(owner) == window && presenting
     }
 
+    /// The embedded player belongs to its original UIWindowScene. A second
+    /// scene can still use the native artwork without waiting for its own ack.
+    func canRender(in window: ObjectIdentifier?) -> Bool {
+        guard !failed else { return false }
+        guard started else { return true }
+        guard let owner else { return false }
+        return window == nil || window == ObjectIdentifier(owner)
+    }
+
     func update(
         window: UIWindow?,
         rect: CGRect?,
@@ -80,7 +110,7 @@ final class UnityRuntimeManager {
         chinaClock: Bool = false,
         appActive: Bool = true
     ) {
-        guard let window, self.owner == nil || self.owner === window, !failed else { return }
+        guard let window, canRender(in: ObjectIdentifier(window)) else { return }
         // SwiftUI can briefly remove the slot during layout or sheet transitions.
         let nextViewport = rect.flatMap { viewport(for: $0, in: window.bounds) } ?? viewport
         self.visible = visible && nextViewport != nil
@@ -134,14 +164,13 @@ final class UnityRuntimeManager {
         }
         let moved = viewport != nextViewport
         let needsResumeFrame = !wasAppActive && (pendingAck || !presenting)
-        if moved {
+        if moved || needsResumeFrame {
             viewport = nextViewport
+            // A queued acknowledgement may have arrived while inactive.
+            // Unity only acknowledges a revision once, even after resuming.
             revision += 1
             pendingAck = true
             // Keep the last scene visible while Unity renders the updated framing.
-            waitForViewportFrame()
-        } else if needsResumeFrame {
-            pendingAck = true
             waitForViewportFrame()
         }
         let environmentChanged = self.engineRunning != engineRunning || self.daylight != daylight || self.place != place || self.weather != weather
@@ -187,7 +216,7 @@ final class UnityRuntimeManager {
                 ready = true
                 sendState()
             case .viewportRendered:
-                guard ready, visible, !paused, event.revision == revision else { return }
+                guard ready, visible, appActive, !paused, pendingAck, event.revision == revision else { return }
                 guard presenting || host.present(true) else { fail("Unity window is unavailable"); return }
                 presenting = true
                 pendingAck = false
@@ -266,16 +295,28 @@ final class UnityRuntimeManager {
     private func waitForViewportFrame() {
         // Layout changes can supersede a revision without granting the renderer more time.
         guard presentationTask == nil else { return }
-        let timeout: Duration = didReportFirstViewport ? .seconds(5) : .seconds(25)
+        let frameTimeout: Duration = .seconds(5)
+        let timeout: Duration = didReportFirstViewport ? frameTimeout : .seconds(25)
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         presentationTask = Task { [weak self] in
             try? await clock.sleep(until: deadline)
             guard !Task.isCancelled, let self, self.visible, !self.paused else { return }
-            self.presentationTask = nil
-            self.log.warning("Unity viewport delayed, keeping scene and resending current state")
-            // Accept a late Ready/ack. Never unload or hide a healthy last frame on timeout.
+            self.log.warning("Unity viewport delayed, resending current state")
+            // Unity emits viewportRendered only once per revision. Request a
+            // fresh acknowledgement if the first one was lost in transit.
+            if self.ready && !self.presenting { self.revision += 1 }
             self.sendState()
+            // A resize can keep the last confirmed frame indefinitely. Without
+            // one, give a late Ready/ack one more window before committing to 2D.
+            if self.presenting {
+                self.presentationTask = nil
+                return
+            }
+            try? await Task.sleep(for: frameTimeout)
+            guard !Task.isCancelled, self.visible, self.appActive, !self.paused,
+                  self.pendingAck, !self.presenting else { return }
+            self.fail("Unity did not present a viewport after retry")
         }
     }
 

@@ -89,7 +89,7 @@ private struct TroubleshootingDisclosureSection: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DSPressStyle())
 
             if isExpanded {
                 TroubleshootingMarkdownBody(raw: section.body)

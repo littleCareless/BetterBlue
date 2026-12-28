@@ -48,10 +48,15 @@ struct ErrorBox: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openNewSimulation: (@MainActor (SimulatedK5.Selection) -> Void)?
+}
+
 struct AddAccountView: View {
     private let onLoginComplete: (@MainActor () -> Void)?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openNewSimulation) private var openNewSimulation
     @Query private var existingAccounts: [BBAccount]
     @State private var username = ""
     @State private var password = ""
@@ -102,7 +107,7 @@ struct AddAccountView: View {
     }
 
     init(defaultBrand: Brand = .kia, onLoginComplete: (@MainActor () -> Void)? = nil) {
-        _selectedBrand = State(initialValue: defaultBrand)
+        _selectedBrand = State(initialValue: BetterBlueApp.offlineReview ? .fake : defaultBrand)
         self.onLoginComplete = onLoginComplete
     }
 
@@ -133,29 +138,54 @@ struct AddAccountView: View {
 
     var body: some View {
         DSForm {
-            // 中国区主路径：官方 Web 登录
-            chinaWebLoginSection
-
-            // 本地调试：选择「模拟（测试）」品牌时可配置假车。
-            // ui-2.0 改造时 body 被裁剪成仅中国登录，导致假车入口消失。
+            if !BetterBlueApp.offlineReview, selectedBrand != .fake {
+                chinaWebLoginSection
+                Section {
+                    Button {
+                        saveError = nil
+                        chinaError = nil
+                        focusedField = nil
+                        selectedBrand = .fake
+                    } label: {
+                        Label("体验模拟凯酷", systemImage: "car.side")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityHint("设置一辆燃油版起亚 K5。无需登录，不连接实车")
+                } footer: {
+                    Text("无需 Kia 账号。用模拟数据试用空调场景、门窗和预约预览。")
+                }
+            }
             if selectedBrand == .fake {
-                serviceConfigurationSection
                 fakeVehicleConfigurationSection
 
                 Section {
                     Button {
-                        Task { await addFakeAccount() }
+                        addFakeAccount()
                     } label: {
                         HStack {
                             Spacer()
-                            Text(isLoading ? "处理中…" : "添加模拟账号")
+                            Text(isLoading ? "正在添加…" : "添加模拟账号")
                                 .fontWeight(.semibold)
                             Spacer()
                         }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .disabled(isLoading)
                 } footer: {
-                    Text("模拟账号仅用于本地调试，不连接任何真实车辆。")
+                    Text(BetterBlueApp.offlineReview
+                         ? "仅在本次隔离模拟中使用，关闭应用后不保留。"
+                         : "模拟操作不会发送到实车。添加后切换到第一辆模拟车，应用偏好设置由各账号共用。")
+                }
+                if !BetterBlueApp.offlineReview {
+                    Section {
+                        Button("返回 Kia 登录") {
+                            saveError = nil
+                            selectedBrand = .kia
+                        }
+                        .frame(minHeight: 44)
+                    }
                 }
             }
 
@@ -197,16 +227,14 @@ struct AddAccountView: View {
             }
         }
         .onAppear {
+            #if DEBUG
             // 调试：仅在显式要求时进入中国登录，且不覆盖已选的模拟品牌
-            if ProcessInfo.processInfo.arguments.contains("-AutoOpenChinaLogin") {
+            if !BetterBlueApp.offlineReview, ProcessInfo.processInfo.arguments.contains("-AutoOpenChinaLogin") {
                 selectedBrand = .kia
                 selectedRegion = .china
             }
-            if selectedBrand == .fake, username.isEmpty, password.isEmpty {
-                username = "fake-\(UUID().uuidString.prefix(8).lowercased())@betterblue.com"
-                password = "betterblue"
-            }
-            focusedField = selectedBrand == .fake ? nil : .username
+            #endif
+            focusedField = nil
         }
         .sheet(isPresented: $showChinaWebLogin) {
             if let client = chinaClient, let pending = chinaPendingAccount {
@@ -271,13 +299,13 @@ struct AddAccountView: View {
             Text("服务配置")
                     } footer: {
                         if betaRegions(for: selectedBrand).contains(selectedRegion) {
-                            let regionDetail = try? AttributedString(markdown: "If you experience issues, please report them on the [Github page](https://github.com/schmidtwmark/BetterBlueKit).")
+                            let regionDetail = try? AttributedString(markdown: "遇到问题时，请在 [GitHub 项目页](https://github.com/schmidtwmark/BetterBlueKit)反馈。")
                             ErrorBox(headline: "\(selectedBrand.displayName) \(selectedRegion.displayName) is in BETA", detail: regionDetail, backgroundColor: .blue, icon: "hammer.circle")
                         } else if !supportedRegions(for: selectedBrand).contains(selectedRegion) {
                             let regionDetail = try? AttributedString(
-                                markdown: "If you'd like to help bring BetterBlue to your region, " +
-                                          "please consider [contributing to the open source project]" +
-                                          "(https://github.com/schmidtwmark/BetterBlueKit)."
+                                markdown: "如想帮助驰弦支持你所在的地区，" +
+                                          "欢迎[参与开源项目]" +
+                                          "(https://github.com/schmidtwmark/BetterBlueKit)。"
                             )
                             ErrorBox(headline: "\(selectedBrand.displayName) \(selectedRegion.displayName) is unsupported.", detail: regionDetail, backgroundColor: .orange, icon: "exclamationmark.triangle")
                         }        }
@@ -287,6 +315,7 @@ struct AddAccountView: View {
         selectedBrand == .kia && selectedRegion == .china
     }
     private func sendSMSCode() {
+        guard !BetterBlueApp.offlineReview else { return }
         guard !username.isEmpty else { smsError = "请先输入手机号"; return }
         smsSending = true; smsError = nil
         Task {
@@ -331,6 +360,7 @@ struct AddAccountView: View {
     /// 中国区入口：建临时账号对象 + China client，直接弹 WebView 选登录方式
     @MainActor
     private func startChinaWebLogin() async {
+        guard !BetterBlueApp.offlineReview else { return }
         chinaError = nil
         isLoading = true
         let acct = BBAccount(
@@ -488,7 +518,7 @@ struct AddAccountView: View {
 
                     let link = "[GitHub](https://github.com/schmidtwmark/BetterBlue)"
                     if let openSourceString = try? AttributedString(
-                        markdown: "BetterBlue is fully open source. To view the source code, visit \(link).") {
+                        markdown: "驰弦基于开源项目开发，可在 \(link) 查看原项目源码。") {
                         Text(openSourceString)
                     }
                 }
@@ -526,6 +556,7 @@ struct AddAccountView: View {
     }
 
     private func addAccount() async {
+        guard !BetterBlueApp.offlineReview else { return }
         // The Return-key paths call this directly, bypassing the
         // disabled Add button.
         guard isSupportedSelection, !isDuplicate else { return }
@@ -606,62 +637,28 @@ struct AddAccountView: View {
         }
     }
 
-    /// 本地调试：直接创建一个模拟账号，附加默认假车（不联网）。
+    /// No credential exchange, vehicle discovery or post-login binding check.
     @MainActor
-    private func addFakeAccount() async {
+    private func addFakeAccount() {
+        guard !isLoading, selectedBrand == .fake else { return }
         isLoading = true
         saveError = nil
-
-        if fakeVehicles.isEmpty {
-            // 没有手动加车时补一台默认车（当前默认配置为油车）
-            addDefaultFakeVehicle()
-        }
-        guard !fakeVehicles.isEmpty else {
-            saveError = ActionError(action: "Add fake account",
-                                    error: APIError(message: "未配置任何模拟车辆"),
-                                    accountId: UUID())
+        let account = BBAccount(username: "demo-\(UUID().uuidString.prefix(8).lowercased())@localhost",
+                                password: "", refreshToken: "", pin: "", brand: .fake, region: .china)
+        do {
+            let target = try SimulatedK5.createAccount(account, drafts: fakeVehicles, in: modelContext.container)
+            dismiss()
+            openNewSimulation?(target)
+        } catch {
+            saveError = ActionError(action: "添加模拟账号", error: error, accountId: account.id)
             isLoading = false
-            return
         }
-
-        let acct = BBAccount(
-            username: username.isEmpty
-                ? "fake-\(UUID().uuidString.prefix(8).lowercased())@betterblue.com"
-                : username,
-            password: password.isEmpty ? "betterblue" : password,
-            refreshToken: "",
-            pin: "",
-            brand: .fake,
-            region: selectedRegion
-        )
-        await saveAndFinish(account: acct)
-    }
-
-    private func addDefaultFakeVehicle() {
-        // 走 SwiftData 正常路径构造，避免手改底层编码
-        let v = Vehicle(
-            vin: "FAKE-Sonata-\(Int.random(in: 1000...9999))",
-            regId: "FAKE\(Int.random(in: 100...999))",
-            model: "Hyundai Sonata",
-            accountId: UUID(),
-            fuelType: .gas,
-            generation: 2,
-            odometer: Distance(length: 21500, units: .miles)
-        )
-        fakeVehicles.append(BBVehicle(from: v))
     }
 
     private func saveAndFinish(account: BBAccount) async {
+        guard !BetterBlueApp.offlineReview, account.brandEnum != .fake else { return }
         do {
             modelContext.insert(account)
-            try modelContext.save()
-
-            for fakeVehicle in fakeVehicles {
-                fakeVehicle.accountId = account.id
-                BBLogger.debug(.app, "AddAccountView: Inserting vehicle \(fakeVehicle.vin)")
-                modelContext.insert(fakeVehicle)
-                account.vehicles?.append(fakeVehicle)
-            }
             try modelContext.save()
 
             // The profile flow hands the saved session to MainView, which owns
@@ -679,7 +676,7 @@ struct AddAccountView: View {
         } catch {
             await MainActor.run {
                 saveError = ActionError(
-                    action: "Load vehicles",
+                    action: "载入车辆",
                     error: error,
                     accountId: account.id
                 )

@@ -43,10 +43,13 @@ struct VehicleWidgetEntryView: View {
                     .foregroundColor(ink.opacity(0.72))
                 Text("暂无车辆")
                     .font(.headline)
-                Text("请打开应用并确认车辆")
+                Text("请编辑小组件并重新选择车辆")
                     .font(.caption)
                     .foregroundColor(ink.opacity(0.72))
             }
+            .foregroundStyle(ink)
+            .multilineTextAlignment(.center)
+            .padding(8)
             .containerBackground(for: .widget) {
                 dark ? Color.black : Color.white
             }
@@ -74,7 +77,7 @@ enum WidgetBackground {
     static func gradient(_ name: String, dark: Bool) -> [Color] {
         let base: [Color] = dark
             ? [Color(red: 0.075, green: 0.085, blue: 0.115), Color(red: 0.14, green: 0.16, blue: 0.205)]
-            : [.white, .white]
+            : [Color(red: 0.89, green: 0.93, blue: 0.98), .white]
         guard name != "default",
               let colors = BBVehicle.availableBackgrounds.first(where: { $0.name == name })?.gradient,
               !colors.isEmpty else { return base }
@@ -85,8 +88,7 @@ enum WidgetBackground {
 
 extension WidgetActionEntity {
     /// Maps a configured action onto its concrete control intent,
-    /// targeting the widget's vehicle (or, for a preset-specific
-    /// action, the preset's own vehicle). Lives here — not next to the
+    /// targeting only the widget's vehicle. Lives here — not next to the
     /// entity — because the control intents are iOS-only while the
     /// entity is shared with the watch widget target.
     func makeIntent(for vehicle: VehicleEntity) -> (any AppIntent)? {
@@ -104,20 +106,9 @@ extension WidgetActionEntity {
             intent.vehicle = vehicle
             return intent
         case .startClimate:
+            guard let preset = climatePreset(for: vehicle) else { return nil }
             let intent = StartClimateControlIntent()
-            if let presetId, let presetVin {
-                guard presetVin == vehicle.vin else { return nil }
-                intent.preset = ClimatePresetEntity(
-                    id: presetId,
-                    vehicleVin: presetVin,
-                    vehicleName: presetVehicleName ?? vehicle.displayName,
-                    presetName: presetName ?? "Climate",
-                    presetIcon: presetIcon ?? "fan",
-                    isSelected: false
-                )
-            } else {
-                intent.preset = vehicle.selectedPreset
-            }
+            intent.preset = preset
             return intent
         case .none:
             return nil
@@ -137,7 +128,7 @@ extension WidgetActionEntity {
 }
 
 private func garagePreview() -> VehicleWidgetEntry {
-    var vehicle = VehicleEntity(id: .init(), displayName: "凯酷", vin: "preview", fuelType: .gas,
+    let vehicle = VehicleEntity(id: .init(), displayName: "凯酷", vin: "preview", fuelType: .gas,
                                 rangeText: "328 公里", gasFuelPercentage: 58, timestamp: .now, backgroundColorName: "default")
     vehicle.gasRange = "328 公里"
     vehicle.isLocked = true
@@ -180,6 +171,7 @@ struct LockScreenVehicleWidgetView: View {
             Image(systemName: "car.fill")
                 .foregroundColor(.secondary)
                 .font(.title2)
+                .accessibilityLabel("驰弦，暂无车辆")
                 .containerBackground(for: .widget) {
                     Color.clear
                 }
@@ -196,43 +188,58 @@ struct VehicleRingGauge: View {
     let vehicle: VehicleEntity
     let center: Center
 
-    private var percentage: Double { vehicle.gasFuelPercentage ?? 0 }
+    var presence: VehiclePresence = .live
 
-    /// "203 mi" → ("203", "mi") so the unit can render small under the
-    /// number inside the ring; non-splittable text passes through whole.
-    private var rangeParts: (String, String?) {
-        let parts = vehicle.rangeText.split(separator: " ", maxSplits: 1)
-        guard parts.count == 2 else { return (vehicle.rangeText, nil) }
-        return (String(parts[0]), String(parts[1]))
+    private var reading: String {
+        switch center {
+        case .percentage: vehicle.displayFuel ?? "—"
+        case .range: vehicle.displayRange ?? "—"
+        }
+    }
+
+    private var symbol: String {
+        switch presence {
+        case .live: "fuelpump.fill"
+        case .stale, .offline: "clock.fill"
+        case .unknown: "questionmark.circle"
+        }
+    }
+
+    private var valueLabel: some View {
+        let parts = reading.split(separator: " ", maxSplits: 1)
+        return VStack(spacing: 0) {
+            Text(String(parts.first ?? "—"))
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .minimumScaleFactor(0.7)
+            if parts.count == 2 {
+                Text(String(parts[1])).font(.system(size: 10, weight: .medium))
+            }
+        }
+        .lineLimit(1)
     }
 
     var body: some View {
-        Gauge(value: percentage, in: 0 ... 100) {
-            Image(systemName: "fuelpump.fill")
-        } currentValueLabel: {
-            switch center {
-            case .percentage:
-                Text(vehicle.gasFuelPercentage == nil ? "—" : "\(Int(percentage.rounded()))%")
-                    .minimumScaleFactor(0.6)
-            case .range:
-                let (value, unit) = rangeParts
-                // Explicit fonts so BOTH lines reliably fit the gauge's
-                // small center slot — with the default text size the unit
-                // line gets squeezed out entirely.
-                VStack(spacing: -1) {
-                    Text(value)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .minimumScaleFactor(0.5)
-                    if let unit {
-                        Text(unit)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
+        Group {
+            if let percentage = vehicle.validFuel {
+                Gauge(value: percentage, in: 0...100) {
+                    Image(systemName: symbol)
+                } currentValueLabel: {
+                    valueLabel
+                }
+                .gaugeStyle(.accessoryCircular)
+            } else {
+                // A missing fuel report must not draw an empty-tank ring.
+                VStack(spacing: 1) {
+                    Image(systemName: symbol).font(.caption)
+                    valueLabel
                 }
             }
         }
-        .gaugeStyle(.accessoryCircular)
         .widgetAccentable()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(vehicle.displayName)
+        .accessibilityValue([presence.widgetWarning, "油量" + (vehicle.displayFuel ?? "未知"),
+                             "续航" + (vehicle.displayRange ?? "未知")].compactMap { $0 }.joined(separator: "，"))
     }
 }
 
@@ -242,9 +249,7 @@ struct LockScreenRangeWidget: View {
     var presence: VehiclePresence = .live
 
     var body: some View {
-        VehicleRingGauge(vehicle: vehicle, center: center)
-            .opacity(presence == .offline ? 0.55 : 1)
-            .accessibilityLabel(presence == .live ? vehicle.displayName : "\(vehicle.displayName)，数据已过期")
+        VehicleRingGauge(vehicle: vehicle, center: center, presence: presence)
     }
 }
 
@@ -253,83 +258,28 @@ struct LockScreenWideRangeWidget: View {
     var presence: VehiclePresence = .live
 
     var body: some View {
-        HStack(spacing: 10) {
-            // Percentage ring on the left, name + range beside it.
-            VehicleRingGauge(vehicle: vehicle, center: .percentage)
-
+        HStack(spacing: 7) {
+            VehicleRingGauge(vehicle: vehicle, center: .percentage, presence: presence)
+                .frame(width: 48)
             VStack(alignment: .leading, spacing: 1) {
-                Text(vehicle.displayName)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-
-                if presence == .live || presence == .unknown {
-                    Text(vehicle.rangeText)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Label(presence == .offline ? "多日未更新" : "数据已过期", systemImage: "clock")
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                        .lineLimit(1)
+                Text(vehicle.displayName).font(.caption).fontWeight(.medium)
+                Text(vehicle.displayRange ?? "续航未知")
+                    .font(.headline.monospacedDigit())
+                if let warning = presence.widgetWarning {
+                    Text(warning).font(.caption2).fontWeight(.semibold)
                 }
             }
-
-            Spacer()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-#Preview(as: .accessoryCircular) {
-    BetterBlueLockScreenWidget()
-} timeline: {
-    let placeholderVehicle = VehicleEntity(
-        id: .init(),
-        displayName: "Model Y",
-        vin: "test",
-        fuelType: .gas,
-        rangeText: "280 mi",
-        gasFuelPercentage: 75.0,
-        timestamp: Date(),
-        backgroundColorName: "white"
-    )
-
-    VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
-}
-
-#Preview(as: .accessoryRectangular) {
-    BetterBlueLockScreenWidget()
-} timeline: {
-    let placeholderVehicle = VehicleEntity(
-        id: .init(),
-        displayName: "Ioniq 5",
-        vin: "test",
-        fuelType: .gas,
-        rangeText: "250 mi",
-        gasFuelPercentage: 85.0,
-        timestamp: Date(),
-        backgroundColorName: "white"
-    )
-
-    VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
-}
-
-#Preview(as: .accessoryCircular) {
-    BetterBlueLockScreenRangeWidget()
-} timeline: {
-    let placeholderVehicle = VehicleEntity(
-        id: .init(),
-        displayName: "Model Y",
-        vin: "test",
-        fuelType: .gas,
-        rangeText: "280 mi",
-        gasFuelPercentage: 75.0,
-        timestamp: Date(),
-        backgroundColorName: "white"
-    )
-
-    VehicleWidgetEntry(date: .now, vehicle: placeholderVehicle, configuration: VehicleWidgetIntent())
-}
+#Preview(as: .accessoryCircular) { BetterBlueLockScreenWidget() } timeline: { garagePreview() }
+#Preview(as: .accessoryRectangular) { BetterBlueLockScreenWidget() } timeline: { garagePreview() }
+#Preview(as: .accessoryCircular) { BetterBlueLockScreenRangeWidget() } timeline: { garagePreview() }
 
 private struct GarageWidget: View {
     let vehicle: VehicleEntity
@@ -342,138 +292,189 @@ private struct GarageWidget: View {
     private var large: Bool { family == .systemLarge }
 
     private var artwork: some View {
-        (UIImage(named: "WidgetK5").map { Image(uiImage: $0) } ?? Image(systemName: "car.side.fill")).resizable().scaledToFit()
+        K5FactoryImage(compactCrop: true)
             .shadow(color: .black.opacity(0.22), radius: 3, y: 4)
             .accessibilityHidden(true)
     }
 
-    private var fuel: Double? {
-        guard let value = vehicle.gasFuelPercentage, value.isFinite, (0...100).contains(value) else { return nil }
-        return value
+    private var lock: String {
+        guard presence == .live else { return "锁态待核对" }
+        return vehicle.isLocked.map { $0 ? "已上锁" : "未上锁" } ?? "锁态未知"
     }
 
-    private func controlIcon(_ icon: String, title: String) -> some View {
-        VStack(spacing: 5) {
+    private var update: String {
+        if let warning = presence.widgetWarning { return warning }
+        guard let date = vehicle.lastUpdated else { return "时间未知" }
+        return ChinaDisplayTime.compact(date)
+    }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Text(vehicle.displayName).font(.system(size: compact ? 13 : 16, weight: .semibold))
+            Spacer(minLength: 0)
+            if presence == .live, let locked = vehicle.isLocked {
+                Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                if !compact { Text(lock) }
+            } else {
+                Image(systemName: "questionmark.circle")
+                if !compact { Text(lock) }
+            }
+            if large, presence == .live, let climate = vehicle.isClimateOn {
+                Label(climate ? "空调已开" : "空调已关", systemImage: "fan")
+            }
+        }
+        .font(.system(size: compact ? 12 : 13, weight: .medium))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([vehicle.displayName, lock, large && presence == .live
+            ? vehicle.isClimateOn.map { $0 ? "空调已开" : "空调已关" } : nil].compactMap { $0 }.joined(separator: "，"))
+    }
+
+    private var readings: some View {
+        let parts = vehicle.displayRange?.split(separator: " ", maxSplits: 1) ?? []
+        return VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(String(parts.first ?? "—"))
+                    .font(.system(size: compact ? 23 : 32, weight: .semibold, design: .rounded))
+                Text(parts.count == 2 ? String(parts[1]) : "续航")
+                    .font(.system(size: compact ? 11 : 14, weight: .medium))
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "fuelpump.fill")
+                if showGasPercent || vehicle.validFuel == nil {
+                    Text(vehicle.displayFuel ?? "—")
+                }
+                if let fuel = vehicle.validFuel {
+                    Capsule().fill(ink.opacity(0.15))
+                        .overlay(alignment: .leading) {
+                            GeometryReader { bar in
+                                Capsule()
+                                    .fill(presence != .live ? ink.opacity(0.55) : (fuel <= 15 ? Color.orange : Color.green))
+                                    .frame(width: bar.size.width * fuel / 100)
+                            }
+                        }
+                        .frame(maxWidth: compact ? 36 : 70, minHeight: 4, maxHeight: 4)
+                }
+            }
+            .font(.system(size: compact ? 11 : 13, weight: .medium))
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("续航\(vehicle.displayRange ?? "未知")，油量\(vehicle.displayFuel ?? "未知")")
+    }
+
+    private var report: some View {
+        HStack(spacing: 4) {
+            Image(systemName: presence == .live ? "clock" : "exclamationmark.circle.fill")
+            Text(update)
+            if !compact, presence != .live, let date = vehicle.lastUpdated {
+                Text(ChinaDisplayTime.compact(date))
+            }
+        }
+        .font(.system(size: compact ? 11 : 12, weight: presence == .live ? .regular : .semibold))
+        .foregroundStyle(ink.opacity(presence == .live ? 0.74 : 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([presence.widgetWarning, vehicle.lastUpdated.map { "车辆上报于" + ChinaDisplayTime.record($0) }]
+            .compactMap { $0 }.joined(separator: "，"))
+    }
+
+    private func controlIcon(_ icon: String, title: String, color: Color? = nil) -> some View {
+        VStack(spacing: compact ? 2 : 4) {
             Image(systemName: icon)
-            if large { Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75) }
+                .font(.system(size: compact ? 15 : 18, weight: .medium))
+                .foregroundStyle(color ?? ink)
+                .frame(height: compact ? 17 : 22)
+            Text(title)
+                .font(.system(size: compact ? 10 : 12, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(compact ? 0.9 : 0.8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
 
-    private var readings: some View {
-        VStack(alignment: large ? .trailing : .leading, spacing: 3) {
-            Text(status).font(.system(size: compact ? 12 : 14, weight: .medium))
-                .foregroundStyle(presence == .offline ? ink.opacity(0.55) : ink)
-            HStack(spacing: 3) {
-                if presence == .stale || presence == .offline {
-                    Image(systemName: "clock")
+    private var controls: some View {
+        HStack(spacing: 0) {
+            if let customButtons {
+                ForEach(Array(customButtons.enumerated()), id: \.offset) { _, button in
+                    if let intent = button.action.makeIntent(for: vehicle) {
+                        let action = button.action
+                        let title = action.presetName.map { "启动" + $0 } ?? action.kind.defaultTitle
+                        Button(intent: intent) {
+                            controlIcon(action.displayIcon(for: vehicle),
+                                        title: compact ? action.kind.shortTitle : title,
+                                        color: button.color(for: vehicle).mix(with: ink, by: 0.2))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(vehicle.displayName)，\(title)")
+                        .accessibilityHint(action.kind == .startClimate ? "确认后远程启动发动机" : "发送遥控请求")
+                    } else if button.action.kind == .startClimate {
+                        controlIcon("exclamationmark.circle", title: "重选场景")
+                    }
                 }
-                Text(update)
+            } else if let url = vehicle.widgetURL {
+                ForEach(Array(vehicle.homeControls.enumerated()), id: \.offset) { _, control in
+                    Link(destination: url.appending(queryItems: [URLQueryItem(name: "control", value: control.id)])) {
+                        controlIcon(control.icon, title: compact ? control.shortTitle : control.title)
+                    }
+                    .accessibilityLabel("\(vehicle.displayName)，\(control.title)")
+                    .accessibilityHint("打开驰弦选择操作")
+                }
+            } else {
+                Text("请在驰弦中重新选择车辆").font(.caption)
             }
-            .font(.system(size: compact ? 10 : 12))
-            .foregroundStyle(presence == .stale || presence == .offline ? Color.orange : ink.opacity(0.62))
-        }.frame(maxWidth: family == .systemMedium ? 135 : nil, alignment: .leading)
-    }
-
-    private var status: String {
-        let lock = vehicle.isLocked.map { $0 ? "已落锁" : "未落锁" }
-        let range = vehicle.gasRange.flatMap { $0.contains("暂无") ? nil : $0 }
-        let values = [lock, range].compactMap { $0 }
-        return values.isEmpty ? "暂无车况" : values.joined(separator: " · ")
-    }
-
-    private var update: String {
-        guard let date = vehicle.lastUpdated else { return "暂无更新时间" }
-        switch presence {
-        case .live, .unknown:
-            return ChinaDisplayTime.compact(date) + " 更新"
-        case .stale:
-            return "更新于 " + ChinaDisplayTime.compact(date) + " · 数据可能已过期"
-        case .offline:
-            return "多日未更新 · " + ChinaDisplayTime.compact(date)
         }
-    }
-
-    private var url: URL {
-        URL(string: "betterblue://vehicle")!.appendingPathComponent(vehicle.vin)
+        .frame(height: compact ? 44 : large ? 64 : 50)
+        .background(ink.opacity(0.055))
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let footer = compact ? 44.0 : large ? 64.0 : max(44, geo.size.height * 0.315)
-            let bar = compact ? geo.size.width * 0.36 : 96.0
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+                header
                 if large {
                     HStack {
-                        Text(vehicle.displayName).font(.headline).lineLimit(1)
-                        Spacer()
-                        if let climate = vehicle.isClimateOn {
-                            Label(climate ? "空调已开启" : "空调已关闭", systemImage: "fan")
-                                .font(.caption).foregroundStyle(ink.opacity(0.7))
-                        }
-                    }.padding(.horizontal, 18).padding(.top, 16)
-                    artwork.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 28)
-                }
-                VStack(alignment: .leading, spacing: compact ? 3 : 5) {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                if showGasPercent {
-                                    Text(fuel.map { String(Int($0.rounded())) } ?? "—")
-                                    Text("%").font(.system(size: compact ? 12 : 15, weight: .semibold, design: .rounded))
-                                } else {
-                                    Image(systemName: "fuelpump.fill").font(.headline)
-                                }
-                            }
-                            .font(.system(size: compact ? 24 : 34, weight: .semibold, design: .rounded))
-                            Capsule().fill(ink.opacity(0.16))
-                                .overlay(alignment: .leading) {
-                                    if let fuel, fuel > 0 {
-                                        Capsule().fill(presence == .offline ? Color.gray : (fuel <= 15 ? Color.orange : Color.green))
-                                            .frame(width: bar * fuel / 100)
-                                    }
-                                }.frame(width: bar, height: 3)
-                        }
-                        if compact { artwork.frame(height: geo.size.height * 0.29) }
-                        if large { Spacer(); readings }
+                        readings.frame(width: 155)
+                        Spacer(minLength: 4)
+                        report
                     }
-                    if !large { readings }
-                }
-                .lineLimit(1).minimumScaleFactor(0.72)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, compact ? 12 : 16).padding(.trailing, large ? 16 : 8)
-                .padding(.vertical, large ? 14 : 0)
-                .frame(maxHeight: large ? nil : .infinity)
-                .overlay(alignment: .trailing) {
-                    if family == .systemMedium {
-                        artwork.frame(width: geo.size.width * 0.48).padding(.trailing, 9)
+                    artwork.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    HStack(spacing: 2) {
+                        readings.frame(maxWidth: .infinity, alignment: .leading)
+                        artwork.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    report
                 }
-                Rectangle().fill(ink.opacity(0.13)).frame(height: 0.5)
-                HStack(spacing: 0) {
-                    if let customButtons {
-                        ForEach(Array(customButtons.enumerated()), id: \.offset) { _, button in
-                            if let intent = button.action.makeIntent(for: vehicle) {
-                                Button(intent: intent) {
-                                    controlIcon(button.action.displayIcon(for: vehicle), title: button.action.title)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(button.color(for: vehicle))
-                                .accessibilityLabel(button.action.title)
-                            }
-                        }
-                    } else {
-                        ForEach(Array(vehicle.homeControls.enumerated()), id: \.offset) { index, control in
-                            if index > 0 { Rectangle().fill(ink.opacity(0.13)).frame(width: 0.5) }
-                            Link(destination: url.appending(queryItems: [URLQueryItem(name: "control", value: control.id)])) {
-                                controlIcon(control.icon, title: control.title)
-                            }.accessibilityLabel(control.title)
-                        }
-                    }
-                }.font(.system(size: compact ? 17 : 21)).frame(height: footer)
-            }.foregroundStyle(ink)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, compact ? 11 : 16)
+            .padding(.vertical, compact ? 7 : 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if customButtons?.isEmpty != true { controls }
         }
-        .widgetURL(url)
+        .foregroundStyle(ink)
+        .widgetURL(vehicle.widgetURL)
+    }
+}
+
+private extension GarageControl {
+    var shortTitle: String {
+        switch id {
+        case "doors": "车锁"
+        case "hornLight": "鸣笛"
+        case "trunk": "尾箱"
+        default: title
+        }
+    }
+}
+
+private extension WidgetActionKind {
+    var shortTitle: String {
+        switch self {
+        case .startClimate: "启动"
+        case .stopClimate: "停止"
+        default: defaultTitle
+        }
     }
 }

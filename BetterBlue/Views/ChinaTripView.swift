@@ -17,7 +17,12 @@ struct ChinaTripView: View {
 
     private struct Summary: Codable { let value: ChinaTripSummary? }
     @State private var restored = false
-    @State private var lastTripRead: Date?
+    @State private var summaryRead: Date?
+    @State private var detailRead: Date?
+    @State private var monthRead: Date?
+    @State private var monthFailed = false
+    @State private var showDuration = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var monthSummary: ChinaTripSummary?
     @State private var daySummary: ChinaTripSummary?
     @State private var tripDetails: [ChinaTripDetail] = []
@@ -66,17 +71,33 @@ struct ChinaTripView: View {
     }
 
     private var markedDayStrings: Set<String> {
-        Set((monthSummary?.tripDayList ?? []).map(\.tripDayInMonth))
+        let month = ChinaTripDateFormatter.monthString(from: displayedMonth)
+        return Set((monthSummary?.tripDayList ?? []).compactMap { record in
+            let day = record.tripDayInMonth.filter(\.isNumber)
+            guard day.count == 8, day.hasPrefix(month), record.tripCntDay != 0 else { return nil }
+            return day
+        })
+    }
+
+    // Only a sole undated record can inherit its request date.
+    private func matchingDay<Record>(_ records: [Record], by key: KeyPath<Record, String>) -> Record? {
+        guard !records.isEmpty else { return nil }
+        let target = ChinaTripDateFormatter.dayString(from: selectedDate)
+        if records.count == 1, let only = records.first, only[keyPath: key].isEmpty { return only }
+        return records.first { $0[keyPath: key].filter(\.isNumber) == target }
     }
 
     private var selectedDayRecord: ChinaTripDayRecord? {
-        let target = ChinaTripDateFormatter.dayString(from: selectedDate)
-        return daySummary?.dayTripList.first(where: { $0.tripDay == target })
-            ?? daySummary?.dayTripList.first
+        matchingDay(daySummary?.dayTripList ?? [], by: \.tripDay)
     }
 
     private var primaryDetail: ChinaTripDetail? {
-        tripDetails.first
+        matchingDay(tripDetails, by: \.tripDay)
+    }
+
+    private var mismatchedDate: Bool {
+        (primaryDetail == nil && !tripDetails.isEmpty) ||
+        (selectedDayRecord == nil && daySummary?.dayTripList.isEmpty == false)
     }
 
     private var hasDayData: Bool {
@@ -84,8 +105,30 @@ struct ChinaTripView: View {
     }
 
     var body: some View {
+        if vehicle.account?.brandEnum == .fake {
+            DSPage {
+                fuelOverviewCard
+                DSCardSection(title: "行程记录") {
+                    Text("模拟车辆只显示本地油量、续航和里程。关联实车后，可在这里按日或按月查看行程。")
+                        .font(.subheadline).foregroundStyle(DSColor.textSecondary)
+                }
+                NavigationLink {
+                    FakeVehicleDetailView(vehicle: vehicle)
+                } label: {
+                    Label("编辑模拟状态", systemImage: "slider.horizontal.3")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+            }
+            .navigationTitle("行程与油耗")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            connectedTrips
+        }
+    }
+
+    private var connectedTrips: some View {
         DSPage {
-            if let lastTripRead { Text("行程查询 · " + ChinaDisplayTime.record(lastTripRead)).font(.caption).foregroundStyle(.secondary) }
             fuelOverviewCard
             calendarCard
             dailyTripSection
@@ -109,260 +152,228 @@ struct ChinaTripView: View {
         }
     }
 
-    // MARK: - 1. 油量与续航卡片（REST 已有数据 + MQTT 油耗位）
+    // MARK: - Vehicle readings, independent of the selected trip date
 
     private var fuelOverviewCard: some View {
         DSCard {
-            VStack(alignment: .leading, spacing: DSSpacing.md) {
-                HStack(spacing: DSSpacing.xs) {
-                    Image(systemName: vehicle.gasRange != nil ? "fuelpump.fill" : "bolt.car.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(DSColor.accent)
-                    Text("油量与续航")
-                        .dsText(DSTypography.label, color: DSColor.textTertiary)
-                    Spacer()
-                    if let updated = vehicle.syncDate {
-                        Text(formatLastUpdated(updated))
-                            .dsText(DSTypography.label, color: DSColor.textTertiary)
-                    }
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                Label(vehicle.account?.brandEnum == .fake ? "模拟车辆 · 本地记录" : "车辆最近状态", systemImage: "fuelpump.fill")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                let percent = vehicle.cabinStatus?.fuelPercent ?? vehicle.gasRange?.percentage
+                FuelReadings(percent: percent, range: vehicle.gasRange?.range, updated: vehicle.syncDate)
+                let odometer = vehicle.odometer
+                let km = odometer.units.convert(odometer.length, to: .kilometers)
+                DSInfoRow("总里程", value: km.isFinite && km > 0 ? odometer.units.format(odometer.length, to: .kilometers) : "暂无数据")
+                if vehicle.isChinaKia, let warning = vehicle.cabinStatus?.kiaReadings?.first(where: { $0.title == "燃油不足" }) {
+                    DSInfoRow("上报油量提醒", value: warning.value, symbol: "fuelpump", warning: warning.warningIcon != nil)
                 }
-
-                if let gas = vehicle.gasRange {
-                    fuelLevelSection(
-                        title: "剩余油量",
-                        percentage: gas.percentage,
-                        rangeKm: Int(gas.range.length.rounded()),
-                        isLow: gas.percentage <= 15
-                    )
-                } else {
-                    HStack(spacing: DSSpacing.md) {
-                        metricTile(title: "剩余油量", value: "—")
-                        metricTile(title: "预估续航", value: "—")
-                    }
-                }
-
-                HStack(spacing: DSSpacing.sm) {
-                    metricTile(
-                        title: "总里程",
-                        value: vehicle.odometer.length > 0
-                            ? "\(Int(vehicle.odometer.length.rounded())) km"
-                            : "—"
-                    )
-                    metricTile(
-                        title: "低油量提醒",
-                        value: lowFuelStatusText,
-                        valueColor: isLowFuel ? DSColor.warning : DSColor.textSecondary
-                    )
-                }
-
                 Divider()
-                    .overlay(DSColor.separator)
-
-                VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                    HStack {
-                        Text("平均油耗")
-                            .dsText(DSTypography.label, color: DSColor.textTertiary)
-                        Spacer()
-                        Text(averageFuelEconomy == nil ? "本车不提供" : "实时通道")
-                            .dsText(DSTypography.label, color: DSColor.textTertiary)
-                    }
-
-                    HStack(spacing: DSSpacing.sm) {
-                        fuelEconomyTile(
-                            title: "累计",
-                            value: formatFuelEconomy(averageFuelEconomy?.accumulated)
-                        )
-                        fuelEconomyTile(
-                            title: "加油后",
-                            value: formatFuelEconomy(averageFuelEconomy?.afterRefuel)
-                        )
-                        fuelEconomyTile(
-                            title: "本次",
-                            value: formatFuelEconomy(averageFuelEconomy?.drive)
-                        )
-                    }
-
-                    if averageFuelEconomy == nil {
-                        Text("本车服务端只上报油量、续航和总里程，不提供平均油耗。")
-                            .dsText(DSTypography.caption, color: DSColor.textTertiary)
-                            .padding(.top, DSSpacing.xxs)
-                    }
+                if let economy = averageFuelEconomy {
+                    Text("上次上报的平均油耗").font(.subheadline.weight(.medium))
+                    DSInfoRow("累计", value: formatFuelEconomy(economy.accumulated))
+                    DSInfoRow("加油后", value: formatFuelEconomy(economy.afterRefuel))
+                    DSInfoRow("本次", value: formatFuelEconomy(economy.drive))
+                } else {
+                    Text("暂无车辆平均油耗。可在「燃油与续航」连续记录两次加满，估算区间油耗。")
+                        .font(.footnote).foregroundStyle(DSColor.textSecondary)
                 }
             }
         }
-    }
-
-    private var isLowFuel: Bool {
-        if let gas = vehicle.gasRange { return gas.percentage <= 15 }
-        return false
-    }
-
-    private var lowFuelStatusText: String {
-        guard vehicle.gasRange != nil else { return "—" }
-        return isLowFuel ? "偏低" : "正常"
-    }
-
-    private func fuelLevelSection(title: String, percentage: Double, rangeKm: Int, isLow: Bool) -> some View {
-        let clamped = max(0, min(100, percentage))
-        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            HStack(alignment: .firstTextBaseline) {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text("\(Int(clamped.rounded()))")
-                        .dsText(DSTypography.metricSmall)
-                        .monospacedDigit()
-                    Text("%")
-                        .dsText(DSTypography.unit, color: DSColor.textSecondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("预估续航")
-                        .dsText(DSTypography.label, color: DSColor.textTertiary)
-                    Text("\(rangeKm) km")
-                        .dsText(DSTypography.headline, color: DSColor.textPrimary)
-                        .monospacedDigit()
-                }
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(DSColor.surfaceSunken)
-                    Capsule()
-                        .fill(isLow ? DSColor.warning : DSColor.accent)
-                        .frame(width: max(6, geo.size.width * CGFloat(clamped / 100.0)))
-                }
-            }
-            .frame(height: 8)
-            .accessibilityLabel("\(title) \(Int(clamped.rounded()))%，预估续航 \(rangeKm) 公里")
-        }
-    }
-
-    private func metricTile(title: String, value: String, valueColor: Color = DSColor.textPrimary) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .dsText(DSTypography.label, color: DSColor.textTertiary)
-            Text(value)
-                .dsText(DSTypography.numeric, color: valueColor)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DSSpacing.sm)
-        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
-    }
-
-    private func fuelEconomyTile(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .dsText(DSTypography.label, color: DSColor.textTertiary)
-            Text(value)
-                .dsText(DSTypography.numeric, color: averageFuelEconomy == nil ? DSColor.textTertiary : DSColor.textPrimary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, DSSpacing.xs)
-        .padding(.horizontal, DSSpacing.sm)
-        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
     }
 
     // MARK: - 2. 日历选择器卡片（对齐原厂 DrivingInfoDetailFragment）
 
-    private var calendarCard: some View {
-        DSCard {
-            VStack(alignment: .leading, spacing: DSSpacing.md) {
+    private func monthButton(by delta: Int) -> some View {
+        let previous = delta < 0
+        let enabled = previous ? canGoPrevMonth : canGoNextMonth
+        return Button {
+            stepMonth(by: delta)
+        } label: {
+            Image(systemName: previous ? "chevron.left" : "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(enabled ? DSColor.textPrimary : DSColor.textTertiary)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(DSColor.fillSoft))
+        }
+        .buttonStyle(DSPressStyle())
+        .disabled(!enabled)
+        .accessibilityLabel(previous ? "上个月" : "下个月")
+        .accessibilityValue(monthHeaderText(displayedMonth))
+    }
+
+    private var monthHeader: some View {
+        let title = Text(monthHeaderText(displayedMonth))
+            .dsText(DSTypography.headline)
+            .accessibilityAddTraits(.isHeader)
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                monthButton(by: -1)
+                title.fixedSize().frame(maxWidth: .infinity)
+                monthButton(by: 1)
+            }
+            VStack {
+                title.multilineTextAlignment(.center)
                 HStack {
-                    Button {
-                        stepMonth(by: -1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canGoPrevMonth ? DSColor.textPrimary : DSColor.textTertiary.opacity(0.4))
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(DSColor.fillSoft))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canGoPrevMonth)
-
+                    monthButton(by: -1)
                     Spacer()
-
-                    VStack(spacing: 2) {
-                        Text(monthHeaderText(displayedMonth))
-                            .dsText(DSTypography.headline)
-                        if loadingMonth {
-                            Text("正在查询本月记录…")
-                                .dsText(DSTypography.label, color: DSColor.textTertiary)
-                        } else if let summary = monthSummary, summary.monthTripDayCnt > 0 {
-                            Text("本月行驶 \(summary.monthTripDayCnt) 天 · \(formatKm(summary.tripDist))")
-                                .dsText(DSTypography.label, color: DSColor.textSecondary)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button {
-                        stepMonth(by: 1)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canGoNextMonth ? DSColor.textPrimary : DSColor.textTertiary.opacity(0.4))
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(DSColor.fillSoft))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canGoNextMonth)
+                    monthButton(by: 1)
                 }
-
-                // 星期表头
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 6) {
-                    ForEach(Self.weekdaySymbols, id: \.self) { symbol in
-                        Text(symbol)
-                            .dsText(DSTypography.label, color: DSColor.textTertiary)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-
-                // 日期网格
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 6) {
-                    ForEach(Array(monthGridDays.enumerated()), id: \.offset) { _, date in
-                        if let date {
-                            dayCell(for: date)
-                        } else {
-                            Color.clear.frame(height: 36)
-                        }
-                    }
-                }
-
-                HStack {
-                    Text("选定日期：\(selectedDateLabel)")
-                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                    Spacer()
-                    if !markedDayStrings.isEmpty {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(DSColor.accent)
-                                .frame(width: 6, height: 6)
-                            Text("有行程")
-                                .dsText(DSTypography.label, color: DSColor.textTertiary)
-                        }
-                    }
-                }
-                .padding(.top, DSSpacing.xxs)
             }
         }
     }
 
-    private func dayCell(for date: Date) -> some View {
+    private var calendarCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                monthHeader
+                if loadingMonth {
+                    ProgressView("正在查询月统计…")
+                } else if let summary = monthSummary {
+                    let days = summary.monthTripDayCnt
+                    let distance = formatKm(summary.tripDist)
+                    Text((days >= 0 ? "本月行驶 \(days) 天 · 里程 " : "本月里程 ") + distance)
+                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                }
+
+                if monthFailed {
+                    Label(monthRead == nil ? "月份查询失败，行程标记不可用。" : "月份查询失败，保留上次记录。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(DSColor.warning)
+                }
+                if let monthRead {
+                    if monthSummary == nil && !monthFailed {
+                        Text("本月查询未返回行程标记。")
+                            .font(.footnote).foregroundStyle(DSColor.textSecondary)
+                    }
+                    Text("月统计查询于 " + ChinaDisplayTime.compact(monthRead))
+                        .font(.caption).foregroundStyle(DSColor.textSecondary)
+                } else if !loadingMonth && !monthFailed {
+                    Text("本月暂无本地统计，下拉可查询。").font(.footnote).foregroundStyle(DSColor.textSecondary)
+                }
+
+                daySelector
+                selectedDayHeader
+                    .frame(minHeight: 44)
+                if let summaryRead {
+                    Text("日汇总查询于 " + ChinaDisplayTime.compact(summaryRead))
+                        .font(.caption).foregroundStyle(DSColor.textSecondary)
+                }
+                if let detailRead {
+                    Text("驾驶明细查询于 " + ChinaDisplayTime.compact(detailRead))
+                        .font(.caption).foregroundStyle(DSColor.textSecondary)
+                }
+                if loadingDay && hasDayData {
+                    ProgressView("正在更新行程…")
+                } else if hasDayData {
+                    Text("选择日期先查看本地记录，下拉更新当日行程及月统计。")
+                        .font(.footnote).foregroundStyle(DSColor.textSecondary)
+                }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: restored ? selectedDate : nil) { old, new in
+            old != nil && old != new
+        }
+    }
+
+    private var selectedDayHeader: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xxs))
+            : AnyLayout(HStackLayout(spacing: DSSpacing.xs))
+        return layout {
+            Text("已选 " + selectedDateLabel + (selectedDate == today ? " · 今天" : ""))
+                .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if selectedDate != today {
+                Button {
+                    selectDay(today)
+                } label: {
+                    Text("回到今天")
+                        .font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(DSPressStyle())
+                .foregroundStyle(DSColor.accent)
+                .accessibilityHint("查看今天的本地记录")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var daySelector: some View {
+        let days = monthGridDays
+        let marked = markedDayStrings
+        let month = ChinaTripDateFormatter.monthString(from: displayedMonth)
+        let menu = Menu {
+            Picker("选择日期", selection: Binding(get: { selectedDate }, set: { selectDay($0) })) {
+                ForEach(days.compactMap { $0 }.filter { $0 <= today }, id: \.self) { day in
+                    let number = Self.shanghaiCalendar.component(.day, from: day)
+                    let hasTrip = marked.contains(month + String(format: "%02d", number))
+                    Text(ChinaDisplayTime.day(day, year: false) + (hasTrip ? " · 有行程" : "")).tag(day)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("选择日期", systemImage: "calendar")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityValue(selectedDateLabel)
+        .accessibilityHint("查看所选日期的本地记录")
+        if typeSize.isAccessibilitySize {
+            menu
+        } else {
+            // Seven independent 44-point targets, or the same menu as large type.
+            ViewThatFits(in: .horizontal) {
+                dayGrid(days, marked: marked, month: month).frame(minWidth: 7 * 44)
+                menu
+            }
+        }
+    }
+
+    private func dayGrid(_ days: [Date?], marked: Set<String>, month: String) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(minimum: 44), spacing: 0), count: 7)
+        return VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
+            LazyVGrid(columns: columns, spacing: 2) {
+                ForEach(Self.weekdaySymbols, id: \.self) { symbol in
+                    Text(symbol)
+                        .dsText(DSTypography.label, color: DSColor.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
+                }
+                ForEach(Array(days.enumerated()), id: \.offset) { _, date in
+                    if let date {
+                        let number = Self.shanghaiCalendar.component(.day, from: date)
+                        dayCell(for: date, dayNum: number, hasTrip: marked.contains(month + String(format: "%02d", number)))
+                    } else {
+                        Color.clear.frame(height: 44).accessibilityHidden(true)
+                    }
+                }
+            }
+            if !marked.isEmpty {
+                HStack(spacing: DSSpacing.xxs) {
+                    Circle().fill(DSColor.accent).frame(width: 6, height: 6)
+                    Text("有行程").dsText(DSTypography.label, color: DSColor.textSecondary)
+                }
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func dayCell(for date: Date, dayNum: Int, hasTrip: Bool) -> some View {
         let isFuture = date > today
         let isSelected = Self.shanghaiCalendar.isDate(date, inSameDayAs: selectedDate)
-        let dayKey = ChinaTripDateFormatter.dayString(from: date)
-        let hasTrip = markedDayStrings.contains(dayKey)
-        let dayNum = Self.shanghaiCalendar.component(.day, from: date)
+        let weekday = Self.weekdaySymbols[Self.shanghaiCalendar.component(.weekday, from: date) - 1]
+        let spokenDate = (date == today ? "今天，" : "") + ChinaDisplayTime.day(date) + " 星期" + weekday
 
         return Button {
-            guard !isFuture else { return }
-            selectedDate = date
-            restoreDay()
+            selectDay(date)
         } label: {
             VStack(spacing: 2) {
                 Text("\(dayNum)")
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular, design: .rounded))
+                    .font(.system(.subheadline, design: .rounded, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.6)
                     .monospacedDigit()
                     .foregroundStyle(
                         isSelected
@@ -374,15 +385,21 @@ struct ChinaTripView: View {
                     .frame(width: 4, height: 4)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 36)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
             .background(
                 Circle()
                     .fill(isSelected ? DSColor.accentSoft : .clear)
-                    .frame(width: 34, height: 34)
+                    .frame(maxWidth: 40, maxHeight: 40)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .disabled(isFuture)
+        .accessibilityHidden(isFuture)
+        .accessibilityLabel(spokenDate)
+        .accessibilityValue(Text(hasTrip ? "有行程" : ""))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("查看这一天的本地记录")
     }
 
     private var monthGridDays: [Date?] {
@@ -404,24 +421,32 @@ struct ChinaTripView: View {
 
     @ViewBuilder
     private var dailyTripSection: some View {
+        if mismatchedDate {
+            Label("返回的部分记录与所选日期不符，已略过。", systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(DSColor.warning)
+        }
         if loadingDay && !hasDayData {
-            DSLoadingView(label: "正在查询 \(selectedDateLabel) 的行程…")
+            DSLoadingView(label: "正在查询行程…")
         } else if let errorMessage, !hasDayData {
             DSErrorView(title: "行程查询失败", message: errorMessage) {
                 Task { await reloadAll() }
             }
         } else if hasDayData {
+            if let errorMessage {
+                Label("行程未能全部更新，可能包含上次记录。\n" + errorMessage, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(DSColor.warning)
+            }
             coreMetricsCard
             if let detail = primaryDetail {
                 drivingBehaviorCard(detail)
             }
             if let trips = selectedDayRecord?.tripList, !trips.isEmpty {
-                tripSegmentsCard(trips)
+                tripSegmentsCard(trips).id(selectedDate)
             }
         } else {
             DSEmptyStateView(
                 icon: "car.side",
-                title: lastTripRead == nil ? "当天暂无本地记录" : "当天未查到行程",
+                title: summaryRead == nil && detailRead == nil ? "当天暂无本地记录" : "当天未查到行程",
                 message: selectedDateLabel + " · 选择日期后可手动查询",
                 actionTitle: "查询所选日期"
             ) {
@@ -430,109 +455,73 @@ struct ChinaTripView: View {
         }
     }
 
-    /// 5 项核心指标（与原厂 UI 一致）
     private var coreMetricsCard: some View {
-        let dist = primaryDetail?.tripDist ?? selectedDayRecord?.tripDist ?? 0
-        let drvTime = primaryDetail?.tripDrvTime ?? selectedDayRecord?.tripDrvTime ?? 0
-        let idleTime = primaryDetail?.tripIdleTime ?? selectedDayRecord?.tripIdleTime ?? 0
-        let avgSpeed = primaryDetail?.tripAvgSpeed ?? selectedDayRecord?.tripAvgSpeed ?? 0
-        let maxSpeed = primaryDetail?.tripMaxSpeed ?? selectedDayRecord?.tripMaxSpeed ?? 0
+        let detail = primaryDetail
+        let record = selectedDayRecord
+        // Fill gaps only from a summary for this same day. A reported zero
+        // in the detailed record takes priority over a non-zero summary.
+        func reported<T: SignedNumeric & Comparable>(_ primary: T?, _ summary: T?) -> T {
+            if let primary, primary >= 0 { return primary }
+            return summary ?? -1
+        }
+        let count = reported(detail?.dayTripCnt, record?.dayTripCnt)
+        let dist = reported(detail?.tripDist, record?.tripDist)
+        let drvTime = reported(detail?.tripDrvTime, record?.tripDrvTime)
+        let idleTime = reported(detail?.tripIdleTime, record?.tripIdleTime)
+        let avgSpeed = reported(detail?.tripAvgSpeed, record?.tripAvgSpeed)
+        let maxSpeed = reported(detail?.tripMaxSpeed, record?.tripMaxSpeed)
 
-        return DSCardSection(title: "当日行程概览") {
-            DSRow(icon: "road.lanes", title: "距离") {
-                Text(formatKm(dist)).dsText(DSTypography.numeric)
-            }
-            DSRow(icon: "clock", title: "行驶时间") {
-                Text(formatDurationMinutes(drvTime)).dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
-            DSRow(icon: "pause.circle", title: "怠速时间") {
-                Text(formatDurationMinutes(idleTime)).dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
-            DSRow(icon: "speedometer", title: "平均速度") {
-                Text(formatSpeed(avgSpeed, decimals: 1)).dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
-            DSRow(icon: "gauge.with.needle.fill", title: "最高速度", showsSeparator: false) {
-                Text(formatSpeed(maxSpeed, decimals: 0)).dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
+        return DSInfoGroup(ChinaDisplayTime.day(selectedDate, year: false) + "行程概览") {
+            DSInfoRow("距离", value: formatKm(dist), symbol: "road.lanes", active: dist.isFinite && dist >= 0)
+            DSInfoRow("当日行程次数", value: count >= 0 ? "\(count) 次" : "暂无数据", symbol: "list.number")
+            DSInfoRow("行驶时间", value: formatDurationMinutes(drvTime))
+            DSInfoRow("怠速时间", value: formatDurationMinutes(idleTime), symbol: "pause.circle")
+            DSInfoRow("平均速度", value: formatSpeed(avgSpeed, decimals: 1), symbol: "speedometer")
+            DSInfoRow("最高速度", value: formatSpeed(maxSpeed, decimals: 0), symbol: "gauge.with.needle.fill")
         }
     }
 
-    /// 增强 4 项（来自 tripinfo/detail 10 字段响应）
     private func drivingBehaviorCard(_ detail: ChinaTripDetail) -> some View {
-        DSCardSection(title: "驾驶行为明细") {
-            DSRow(icon: "list.number", title: "当日行程次数") {
-                Text("\(detail.dayTripCnt) 次").dsText(DSTypography.numeric)
-            }
-            DSRow(icon: "exclamationmark.octagon", title: "急刹车时长") {
-                Text(formatBehaviorTime(detail.tripHardBreakingTime))
-                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
-            DSRow(icon: "hare", title: "急加速时长") {
-                Text(formatBehaviorTime(detail.tripRapidAccelationTime))
-                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
-            DSRow(icon: "flame", title: "超速时长", showsSeparator: false) {
-                Text(formatBehaviorTime(detail.tripExcessiveSpeedTime))
-                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-            }
+        DSInfoGroup("驾驶行为明细") {
+            DSInfoRow("急刹车时长", value: formatBehaviorTime(detail.tripHardBreakingTime))
+            DSInfoRow("急加速时长", value: formatBehaviorTime(detail.tripRapidAccelationTime))
+            DSInfoRow("超速时长", value: formatBehaviorTime(detail.tripExcessiveSpeedTime), symbol: "speedometer")
         }
     }
 
-    /// 单日分段行程列表（来自 dayTripList[].tripList）
     private func tripSegmentsCard(_ trips: [ChinaTripItem]) -> some View {
         DSCardSection(title: "分段行程（\(trips.count)）") {
             if trips.count > 1 {
-                DSComparisonChart(samples: trips.enumerated().map { index, item in
-                    .init(id: index, label: "第 \(index + 1) 段", value: item.tripDist)
-                }, unit: "km")
-            }
-            ForEach(Array(trips.enumerated()), id: \.element.id) { index, item in
-                let isLast = index == trips.count - 1
-                VStack(spacing: 0) {
-                    DisclosureGroup {
-                        VStack(spacing: DSSpacing.xs) {
-                            HStack {
-                                Text("行驶时间")
-                                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                                Spacer()
-                                Text(formatDurationMinutes(item.tripDrvTime))
-                                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-                            }
-                            HStack {
-                                Text("怠速时间")
-                                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                                Spacer()
-                                Text(formatDurationMinutes(item.tripIdleTime))
-                                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-                            }
-                            HStack {
-                                Text("平均 / 最高速度")
-                                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                                Spacer()
-                                Text("\(formatSpeed(item.tripAvgSpeed, decimals: 1)) · \(formatSpeed(item.tripMaxSpeed, decimals: 0))")
-                                    .dsText(DSTypography.numeric, color: DSColor.textSecondary)
-                            }
-                        }
-                        .padding(.top, DSSpacing.xs)
-                        .padding(.bottom, DSSpacing.sm)
-                    } label: {
-                        HStack {
-                            Text(segmentTimeLabel(item, index: index))
-                                .dsText(DSTypography.rowLabel)
-                            Spacer()
-                            Text(formatKm(item.tripDist))
-                                .dsText(DSTypography.numeric, color: DSColor.accent)
-                        }
-                        .padding(.vertical, DSSpacing.xs)
-                    }
-                    .tint(DSColor.textTertiary)
-
-                    if !isLast {
-                        Rectangle()
-                            .fill(DSColor.separator)
-                            .frame(height: 1 / UIScreen.main.scale)
-                    }
+                if typeSize.isAccessibilitySize {
+                    Toggle("按行驶时间对比", isOn: $showDuration)
+                } else {
+                    Picker("分段对比指标", selection: $showDuration) {
+                        Text("距离").tag(false)
+                        Text("行驶时间").tag(true)
+                    }.pickerStyle(.segmented)
                 }
+                DSComparisonChart(samples: trips.enumerated().map { index, item in
+                    .init(id: index, label: "第 \(index + 1) 段",
+                          value: showDuration ? Double(item.tripDrvTime) : item.tripDist)
+                }, unit: showDuration ? "分钟" : "km")
+                .id(showDuration)
+            }
+            ForEach(Array(trips.enumerated()), id: \.offset) { index, item in
+                if index > 0 { Divider() }
+                DisclosureGroup {
+                    DSInfoRow("行驶时间", value: formatDurationMinutes(item.tripDrvTime))
+                    DSInfoRow("怠速时间", value: formatDurationMinutes(item.tripIdleTime), symbol: "pause.circle")
+                    DSInfoRow("平均速度", value: formatSpeed(item.tripAvgSpeed, decimals: 1), symbol: "speedometer")
+                    DSInfoRow("最高速度", value: formatSpeed(item.tripMaxSpeed, decimals: 0), symbol: "gauge.with.needle.fill")
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("第 \(index + 1) 段").font(.caption).foregroundStyle(DSColor.textSecondary)
+                        DSInfoRow(segmentTimeLabel(item), value: formatKm(item.tripDist),
+                                  symbol: "road.lanes", active: item.tripDist.isFinite && item.tripDist >= 0)
+                    }
+                    .padding(.vertical, DSSpacing.xs)
+                }
+                .tint(DSColor.textSecondary)
             }
         }
     }
@@ -545,15 +534,26 @@ struct ChinaTripView: View {
         }
         let clamped = max(minMonth, min(maxMonth, Self.startOfMonth(for: next)))
         guard clamped != displayedMonth else { return }
-        displayedMonth = clamped
-        selectedDate = clamped == maxMonth ? today : clamped
-        restoreMonth()
+        selectDay(clamped == maxMonth ? today : clamped)
+    }
+
+    private func selectDay(_ date: Date) {
+        guard date != selectedDate, date >= minMonth, date <= today else { return }
+        let month = Self.startOfMonth(for: date)
+        if month != displayedMonth {
+            displayedMonth = month
+            restoreMonth()
+        }
+        selectedDate = date
         restoreDay()
     }
 
     private func restoreMonth() {
         let key = "month-" + ChinaTripDateFormatter.monthString(from: displayedMonth)
-        monthSummary = vehicle.offlinePages.load(key, as: Summary.self)?.value.value
+        let saved = vehicle.offlinePages.load(key, as: Summary.self)
+        monthSummary = saved?.value.value
+        monthRead = saved?.date
+        monthFailed = false
     }
 
     private func restoreDay() {
@@ -563,7 +563,8 @@ struct ChinaTripView: View {
         daySummary = summary?.value.value
         tripDetails = details?.value ?? []
         errorMessage = nil
-        lastTripRead = [summary?.date, details?.date].compactMap { $0 }.min()
+        summaryRead = summary?.date
+        detailRead = details?.date
     }
 
     private func reloadAll() async {
@@ -588,9 +589,14 @@ struct ChinaTripView: View {
             )
             guard monthStr == ChinaTripDateFormatter.monthString(from: displayedMonth) else { return }
             monthSummary = result
+            monthFailed = false
+            monthRead = .now
             vehicle.offlinePages.save(Summary(value: result), as: "month-" + monthStr)
+        } catch is CancellationError {
+            return
         } catch {
-            // Keep the matching month's last successful markers.
+            guard monthStr == ChinaTripDateFormatter.monthString(from: displayedMonth) else { return }
+            monthFailed = true
         }
     }
 
@@ -618,7 +624,7 @@ struct ChinaTripView: View {
             daySummary = result
             vehicle.offlinePages.save(Summary(value: result), as: "day-" + dayStr)
             vehicle.offlinePages.save(day, as: "tripSelection")
-            lastTripRead = .now
+            summaryRead = .now
         } catch is CancellationError {
             return
         } catch {
@@ -636,7 +642,7 @@ struct ChinaTripView: View {
             tripDetails = result
             vehicle.offlinePages.save(result, as: "details-" + dayStr)
             vehicle.offlinePages.save(day, as: "tripSelection")
-            lastTripRead = .now
+            detailRead = .now
         } catch is CancellationError {
             return
         } catch {
@@ -646,10 +652,7 @@ struct ChinaTripView: View {
             }
         }
 
-        // 若接口成功返回空数据（本车实测状态），不把 errorMessage 设为错误
-        if primaryDetail == nil && selectedDayRecord == nil {
-            errorMessage = firstError
-        }
+        errorMessage = firstError
     }
 
     // MARK: - Formatters
@@ -664,49 +667,57 @@ struct ChinaTripView: View {
     }
 
     private func formatKm(_ km: Double) -> String {
-        String(format: "%.1f km", km)
+        guard km.isFinite, km >= 0 else { return "暂无数据" }
+        return String(format: "%.1f km", km)
     }
 
     private func formatSpeed(_ kmh: Double, decimals: Int) -> String {
-        String(format: "%.\(decimals)f km/h", kmh)
+        guard kmh.isFinite, kmh >= 0 else { return "暂无数据" }
+        return String(format: "%.\(decimals)f km/h", kmh)
     }
 
     /// CCSP tripDrvTime / tripIdleTime 单位为分钟
     private func formatDurationMinutes(_ minutes: Int) -> String {
-        let m = max(0, minutes)
-        if m >= 60 {
-            let h = m / 60
-            let rem = m % 60
+        guard minutes >= 0 else { return "暂无数据" }
+        if minutes >= 60 {
+            let h = minutes / 60
+            let rem = minutes % 60
             return rem == 0 ? "\(h) 小时" : "\(h) 小时 \(rem) 分"
         }
-        return "\(m) 分钟"
+        return "\(minutes) 分钟"
     }
 
     private func formatBehaviorTime(_ value: Double) -> String {
-        if value <= 0 { return "0 秒" }
-        if value.rounded() == value {
-            return "\(Int(value)) 秒"
-        }
-        return String(format: "%.1f 秒", value)
+        guard value.isFinite, value >= 0 else { return "暂无数据" }
+        return value.formatted(.number.precision(.fractionLength(0...1))) + " 秒"
     }
 
     private func formatFuelEconomy(_ value: Double?) -> String {
-        guard let value, value > 0 else { return "—" }
+        guard let value, value.isFinite, value > 0 else { return "暂无数据" }
         return String(format: "%.1f", value)
     }
 
-    private func segmentTimeLabel(_ item: ChinaTripItem, index: Int) -> String {
-        if let start = formatHHMMSS(item.tripStartTime), let end = formatHHMMSS(item.tripEndTime) {
+    private func segmentTimeLabel(_ item: ChinaTripItem) -> String {
+        let start = formatHHMMSS(item.tripStartTime)
+        let end = formatHHMMSS(item.tripEndTime)
+        if let start, let end {
             return "\(start) – \(end)"
         }
         if let time = formatHHMMSS(item.tripTime) {
             return time
         }
-        return "行程 \(index + 1)"
+        if let start { return "出发 " + start }
+        if let end { return "结束 " + end }
+        return "时间未提供"
     }
 
     private func formatHHMMSS(_ raw: String?) -> String? {
-        guard let raw, raw.count >= 4 else { return nil }
+        guard let raw, raw.count == 4 || raw.count == 6, raw.allSatisfy(\.isNumber),
+              let hour = Int(raw.prefix(2)), hour < 24,
+              let minute = Int(raw.dropFirst(2).prefix(2)), minute < 60 else { return nil }
+        if raw.count == 6 {
+            guard let second = Int(raw.suffix(2)), second < 60 else { return nil }
+        }
         let hh = raw.prefix(2)
         let mm = raw.dropFirst(2).prefix(2)
         return "\(hh):\(mm)"

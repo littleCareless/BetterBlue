@@ -19,6 +19,31 @@ extension BBVehicle {
     /// (`marketOptions`, say) then traps in SwiftData.
     var isLive: Bool { !isDeleted && modelContext != nil }
 
+    /// Keep a selection stable across authentication and transport suspension.
+    /// A VIN alone may be present under two different sign-ins.
+    struct BindingIdentity: Hashable {
+        let vehicleID: UUID
+        let accountID: UUID
+        let vin: String
+        let registration: String
+        private let login: String
+
+        @MainActor init?(_ car: BBVehicle, in context: ModelContext) {
+            guard car.isLive, car.modelContext === context, !car.isHidden,
+                  let owner = car.account, !owner.isDeleted, owner.modelContext === context,
+                  car.accountId == owner.id, !car.vin.isEmpty else { return nil }
+            vehicleID = car.id
+            accountID = owner.id
+            vin = car.vin
+            registration = car.regId
+            login = owner.loginKey
+        }
+
+        @MainActor func matches(_ car: BBVehicle, in context: ModelContext) -> Bool {
+            Self(car, in: context) == self
+        }
+    }
+
     /// `toVehicle()` for code that has awaited since it got this vehicle:
     /// a vehicle removed in the meantime throws `CancellationError` — the
     /// work is moot, not failed — instead of trapping. Check and read happen

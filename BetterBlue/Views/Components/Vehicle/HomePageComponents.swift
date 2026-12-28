@@ -2,16 +2,7 @@
 //  HomePageComponents.swift
 //  BetterBlue
 //
-//  首页按小米汽车 App 参考图重建的组件群（390×844 基准）。
-//
-//  设计约束（来自验收规格）：
-//  - 水平边距 16pt；Header 64~76pt；车名 22~24pt；续航数字 32~36pt
-//  - 3D 场景全宽、高 240~280pt，车辆投影宽约占屏幕 78~85%
-//  - 快捷按钮 4 个，直径 52~56pt
-//  - 双列卡片高 148~164pt，间距 8~12pt，圆角 16pt
-//  - 功能列表行高 52~56pt
-//
-//  所有数据均来自真实车辆字段；缺失显示空态，不伪造。
+//  首页车辆展示、状态与信息卡片。车控手势仅挂在滚动内容的透明占位上。
 //
 
 import BetterBlueKit
@@ -22,55 +13,56 @@ import SwiftUI
 
 struct HomeHeroStage: View {
     let vehicle: BBVehicle
-    let primaryColor: Color
-    let displayName: String
-    let isLocked: Bool?
-    let updatedText: String?
-    let rangeText: String?
-    let rangeUnit: String
-    let rangeCaption: String
-    let energyPercent: Double?
-    let progressIsFuel: Bool
     let height: CGFloat
     let showsOverheadStatus: Bool
     @Binding var cameraFraming: VehicleCameraFraming
     var pull: CGFloat = 0
-    var allowsManualCamera = true
     var reportsUnitySlot = true
     @Environment(\.vehicleUnityEnabled) private var unityEnabled
-    @Environment(\.vehicleUnityPresenting) private var unityPresenting
+    @Environment(\.vehicleModelDisplay) private var modelDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewBuilder
-    private var expandedStatus: some View {
-        if showsOverheadStatus && unityPresenting {
-            HomeVehicleStatusOverlay(vehicle: vehicle)
-        }
-    }
 
     var body: some View {
+        let unityPresenting = modelDisplay == .scene
+        let reveal = min(1, max(0, (pull - 0.82) / 0.18))
         ZStack {
-            if unityPresenting {
-                if allowsManualCamera {
-                    VehicleCameraTouchLayer(framing: $cameraFraming, enabled: pull == 0, resetFraming: .home)
-                        .allowsHitTesting(pull == 0)
-                } else {
-                    Color.clear
-                        .allowsHitTesting(false)
-                }
-            } else if unityEnabled {
-                ProgressView("正在加载 3D 车模").allowsHitTesting(false)
-            } else {
-                Text("3D 车模暂不可用").foregroundStyle(.secondary)
+            Color.clear
+            if modelDisplay == .image {
+                VehicleHeroArtwork()
+                    .padding(.bottom, min(118, height * 0.55) * pull)
+                    .transition(.identity)
+            } else if modelDisplay == .waitingForFrame {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(DSColor.textSecondary)
+                    .accessibilityLabel("正在加载 3D 车模")
+                    .transition(.identity)
             }
-
-            expandedStatus
-                .opacity(Double(min(1, max(0, (pull - 0.82) / 0.18))))
+            if pull == 0 && (unityPresenting || (modelDisplay == .image && !vehicle.isK5)) {
+                let caption = unityPresenting ? "3D 示意车模" : "2D 示意车图"
+                Text(vehicle.isSimulatedK5 ? (unityPresenting ? "模拟车辆 · 3D 示意车模" : "模拟车辆") : caption)
+                    .font(.caption2)
+                    .foregroundStyle(DSColor.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.bottom, 6)
+            }
+            if showsOverheadStatus {
+                Group {
+                    if unityPresenting {
+                        HomeVehicleStatusOverlay(vehicle: vehicle)
+                    } else {
+                        HomeVehicleStatusChips(vehicle: vehicle)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                    }
+                }
+                .opacity(Double(reveal))
                 .accessibilityHidden(pull < 1)
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .anchorPreference(key: UnityVehicleSlot.self, value: .bounds) { unityEnabled && reportsUnitySlot ? $0 : nil }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: unityPresenting)
+        .animation(unityPresenting && !reduceMotion ? .easeOut(duration: 0.38) : nil, value: unityPresenting)
         .onChange(of: cameraFraming) { _, value in
             if unityEnabled { UnityRuntimeManager.shared.setCamera(value, pull: pull) }
         }
@@ -79,67 +71,6 @@ struct HomeHeroStage: View {
         }
         .onChange(of: unityPresenting) { _, presenting in
             if presenting { UnityRuntimeManager.shared.setCamera(cameraFraming, pull: pull) }
-        }
-    }
-
-    // 顶部：左车名+状态，右续航+能量条（严格左右排列）
-    private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(displayName)
-                    .font(.system(size: 23, weight: .semibold, design: .rounded))
-                    .foregroundStyle(DSColor.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                HStack(spacing: 6) {
-                    if let isLocked {
-                        miniPill(
-                            isLocked ? "已上锁" : "未上锁",
-                            color: isLocked ? DSColor.success : DSColor.warning
-                        )
-                    }
-                    if let updatedText {
-                        Text(updatedText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(DSColor.textTertiary)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            energy
-        }
-    }
-
-    private func miniPill(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(color.opacity(0.13), in: Capsule())
-    }
-
-    private var energy: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(rangeText ?? "--")
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .foregroundStyle(DSColor.textPrimary)
-                    .contentTransition(.numericText())
-                Text(rangeUnit)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(DSColor.textSecondary)
-            }
-            Text(rangeCaption)
-                .font(.system(size: 10))
-                .foregroundStyle(DSColor.textTertiary)
-            if let p = energyPercent {
-                ProgressBarTrack(
-                    value: max(0, min(100, p)),
-                    tint: p <= (progressIsFuel ? 15 : 20) ? DSColor.warning : DSColor.accent
-                )
-                .frame(width: 92, height: 5)
-            }
         }
     }
 }
@@ -157,6 +88,18 @@ struct HomeHeroInteractionLayer: View {
             if unityPresenting {
                 VehicleCameraTouchLayer(framing: $cameraFraming, enabled: enabled, resetFraming: .home)
                     .allowsHitTesting(enabled)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("3D 车模")
+                    .accessibilityHint("上下轻扫旋转，轻点两下复位")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: cameraFraming.yaw += .pi / 6
+                        case .decrement: cameraFraming.yaw -= .pi / 6
+                        @unknown default: break
+                        }
+                    }
+                    .accessibilityAction { cameraFraming = .home }
+                    .accessibilityHidden(!enabled)
             } else {
                 Color.clear
                     .allowsHitTesting(false)
@@ -191,7 +134,7 @@ private struct HomeVehicleStatusChips: View {
     }
 
     private var items: [Item] {
-        let doors = vehicle.doorOpen
+        let doors = vehicle.reportedDoors
         let locked: Bool? = switch vehicle.lockStatus {
         case .locked: true
         case .unlocked: false
@@ -240,7 +183,7 @@ private struct VehicleStatusMarkers: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
-            let doors = vehicle.doorOpen
+            let doors = vehicle.reportedDoors
             let inset = min(44, width * 0.15)
 
             status("发动机", value: vehicle.engineOn, on: "运行中", off: "已关闭")
@@ -318,125 +261,163 @@ struct HomeDualCards: View {
     let onLocation: () -> Void
     let onClimate: (ClimateOptions.KiaExtreme?) -> Void
 
-    var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                if showsFuelCard {
-                    Button(action: onFuel) { fuelCard }
-                        .buttonStyle(.plain)
-                        .overlay(alignment: .topTrailing) {
-                            Button { scannerPresented = true } label: {
-                                Image(systemName: "qrcode.viewfinder").frame(width: 44, height: 44)
-                            }.accessibilityLabel("扫描加油二维码")
-                        }
-                        .sheet(isPresented: $scannerPresented) { FuelScanner() }
-                } else {
-                    HomeLocationCard(location: location, locationFetchedAt: locationFetchedAt, placeName: placeName, onOpen: onLocation)
-                }
-                if usesScenes {
-                    HomeLocationCard(location: location, locationFetchedAt: locationFetchedAt, placeName: placeName, onOpen: onLocation)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    climateCard
-                }
-            }
-            .frame(height: 148)
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-            if showsFuelCard && !usesScenes {
-                HomeLocationCard(location: location, locationFetchedAt: locationFetchedAt, placeName: placeName, onOpen: onLocation)
-                    .frame(height: 110)
+    var body: some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: DSSpacing.cardGap))
+            : AnyLayout(HStackLayout(spacing: DSSpacing.columnGap))
+        VStack(spacing: DSSpacing.cardGap) {
+            layout {
+                if showsFuelCard { fuelCard }
+                if !showsFuelCard || usesScenes { locationCard }
+                if !usesScenes { climateCard }
             }
+            .fixedSize(horizontal: false, vertical: true)
+
+            if showsFuelCard && !usesScenes { locationCard }
+        }
+    }
+
+    private var locationCard: some View {
+        HomeLocationCard(location: location, locationFetchedAt: locationFetchedAt,
+                         placeName: placeName, onOpen: onLocation)
+    }
+
+    private var fuelFreshness: String? {
+        switch presence {
+        case .live: nil
+        case .stale: "数据可能已过期"
+        case .offline: "多日未更新"
+        case .unknown: "更新时间未知"
         }
     }
 
     private var fuelCard: some View {
-        // An old low reading must not trigger a low-fuel warning.
-        let tint = presence == .offline ? DSColor.textTertiary
-            : ((fuelPercent ?? 100) <= 15 ? DSColor.warning : DSColor.accent)
-        return metricCard(
-            title: stations?.count.map { "附近 \($0) 站 · 油量" } ?? "油量 · 附近油站", value: fuelPercent.map { "\(Int($0.rounded()))" } ?? "—", unit: "%",
-            footer: presence == .offline ? "多日未更新" : (presence == .stale ? "数据可能已过期" : "燃油续航"),
-            footerValue: fuelRangeText ?? "—"
-        ) {
-            if let fuelPercent {
-                ProgressBarTrack(value: fuelPercent, tint: tint)
-                    .frame(height: 5)
+        let percent = fuelPercent.flatMap { (0...100).contains($0) ? $0 : nil }
+        let low = presence == .live && (percent ?? 100) <= 15
+        let tint = presence == .live ? (low ? DSColor.warning : DSColor.success) : DSColor.textTertiary
+        let stationTitle = BetterBlueApp.offlineReview ? "燃油详情" :
+            (stations?.count.map { "附近 \($0) 座油站" } ?? "附近油站")
+        return Button(action: onFuel) {
+            DSCard(padding: 0) {
+                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "fuelpump")
+                            .foregroundStyle(low ? DSColor.warning : DSColor.textSecondary)
+                            .accessibilityHidden(true)
+                        Text(low ? "油量偏低" : "剩余油量")
+                    }
+                    .dsText(.footnote.weight(.medium), color: DSColor.textSecondary)
+                    .padding(.trailing, BetterBlueApp.offlineReview ? 0 : 32)
+                    .frame(minHeight: 36)
+
+                    fuelReading(percent, low: low)
+                    if let percent {
+                        ProgressBarTrack(value: percent, tint: tint)
+                            .frame(height: 5)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("续航").dsText(.footnote, color: DSColor.textSecondary)
+                        Text(fuelRangeText ?? "—").dsText(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                    .padding(.top, DSSpacing.xxs)
+                    if let fuelFreshness {
+                        Text(fuelFreshness)
+                            .dsText(.caption, color: DSColor.textSecondary)
+                    }
+                    Spacer(minLength: DSSpacing.xxs)
+                    HStack(spacing: DSSpacing.xxs) {
+                        Text(stationTitle)
+                        Spacer(minLength: 0)
+                        HomeDisclosure()
+                    }
+                    .dsText(.footnote.weight(.medium), color: DSColor.accent)
+                }
+                .padding(.horizontal, DSSpacing.md)
+                .padding(.top, DSSpacing.xxs)
+                .padding(.bottom, DSSpacing.sm)
+                .frame(maxWidth: .infinity, minHeight: 164, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+        }
+        .buttonStyle(DSPressStyle())
+        .accessibilityHint(BetterBlueApp.offlineReview ? "查看燃油详情" : "查看燃油详情和附近油站")
+        .overlay(alignment: .topTrailing) {
+            if !BetterBlueApp.offlineReview {
+                Button { scannerPresented = true } label: {
+                    Image(systemName: "qrcode.viewfinder")
+                        .dsText(.title3.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(DSPressStyle())
+                .padding(.trailing, DSSpacing.xxs)
+                .accessibilityLabel("扫描加油二维码")
             }
         }
+        .sheet(isPresented: $scannerPresented) { FuelScanner() }
+    }
+
+    private func fuelReading(_ percent: Double?, low: Bool) -> some View {
+        let percentText = percent.map { "\(Int($0.rounded()))" }
+        return HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(percentText ?? "—")
+                .font(.system(size: 36, weight: .medium))
+                .contentTransition(.numericText())
+            if percent != nil {
+                Text("%").font(DSTypography.unit)
+            }
+        }
+        .foregroundStyle(low ? DSColor.warning : DSColor.textPrimary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(percentText.map { "\($0)%" } ?? "油量未知")
     }
 
     private var climateCard: some View {
-        VStack(spacing: DSSpacing.xxs) {
-            Button { onClimate(nil) } label: {
-                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                    HStack {
-                        Text("空调设定温度")
-                        Spacer()
-                        Image(systemName: "chevron.right")
+        DSCard(padding: DSSpacing.sm) {
+            VStack(spacing: DSSpacing.xs) {
+                Button { onClimate(nil) } label: {
+                    VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "fan").accessibilityHidden(true)
+                            Text("空调设定温度")
+                            Spacer(minLength: 0)
+                            HomeDisclosure()
+                        }
+                        .dsText(.footnote.weight(.medium), color: DSColor.textSecondary)
+                        Text(presence == .live ? (setPoint ?? (climateOn == false ? "已关闭" : "—")) : "状态未知")
+                            .dsText(DSTypography.metricSmall)
+                            .lineLimit(1).minimumScaleFactor(0.7)
                     }
-                    .dsText(DSTypography.label, color: DSColor.textSecondary)
-                    Text(presence == .live ? (setPoint ?? (climateOn == false ? "已关闭" : "—")) : "状态未知")
-                        .dsText(DSTypography.metricSmall)
-                        .lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            HStack(spacing: DSSpacing.xs) {
-                DSIconButton(systemImage: "snowflake", title: "急速降温", tint: DSColor.accent, diameter: 44) {
-                    onClimate(.low)
+                .buttonStyle(DSPressStyle())
+                HStack(spacing: DSSpacing.xs) {
+                    DSIconButton(systemImage: "snowflake", title: "急速降温", tint: DSColor.accent, diameter: 44) {
+                        onClimate(.low)
+                    }
+                    .frame(maxWidth: .infinity)
+                    DSIconButton(systemImage: "flame.fill", title: "急速升温", tint: DSColor.warning, diameter: 44) {
+                        onClimate(.high)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                DSIconButton(systemImage: "flame.fill", title: "急速升温", tint: DSColor.warning, diameter: 44) {
-                    onClimate(.high)
-                }
-                .frame(maxWidth: .infinity)
             }
         }
-        .padding(DSSpacing.sm)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card))
     }
+}
 
-    private func metricCard<Detail: View>(
-        title: String, value: String, unit: String?, footer: String, footerValue: String,
-        @ViewBuilder detail: () -> Detail
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(DSColor.textSecondary)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value)
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .contentTransition(.numericText())
-                if let unit {
-                    Text(unit)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DSColor.textSecondary)
-                }
-            }
-            .foregroundStyle(DSColor.textPrimary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-
-            detail()
-                .frame(maxWidth: .infinity, minHeight: 14, alignment: .leading)
-            Spacer(minLength: 2)
-            HStack(spacing: 4) {
-                Text(footer)
-                Spacer(minLength: 2)
-                Text(footerValue).fontWeight(.semibold)
-            }
-            .font(.system(size: 10))
-            .foregroundStyle(DSColor.textSecondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 18))
+private struct HomeDisclosure: View {
+    var body: some View {
+        Image(systemName: "chevron.forward")
+            .dsText(.caption.weight(.semibold), color: DSColor.textTertiary)
+            .accessibilityHidden(true)
     }
 }
 
@@ -450,7 +431,7 @@ private struct HomeLocationCard: View {
     private static let placeLocale = Locale(identifier: "zh_CN")
     private var locale: Locale { Self.placeLocale }
     private var coordinate: CLLocationCoordinate2D? {
-        guard let location, location.hasCoordinates else { return nil }
+        guard !BetterBlueApp.offlineReview, let location, location.hasCoordinates else { return nil }
         let point = CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
         return CLLocationCoordinate2DIsValid(point) ? point : nil
     }
@@ -462,55 +443,70 @@ private struct HomeLocationCard: View {
     }
 
     private var locationLabel: String {
+        if BetterBlueApp.offlineReview { return "未启用定位" }
         guard coordinate != nil else { return "暂未获取定位" }
         return placeName ?? "查看车辆定位"
     }
 
     var body: some View {
         Button(action: onOpen) {
-            ZStack(alignment: .topLeading) {
-                if let coordinate {
-                    Map(initialPosition: .region(MKCoordinateRegion(
-                        center: coordinate, latitudinalMeters: 850, longitudinalMeters: 850
-                    )), interactionModes: []) {
-                        Annotation("车辆位置", coordinate: coordinate) {
-                            Image(systemName: "location.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(DSColor.accent)
-                                .padding(6)
-                                .glassEffect(.regular, in: Circle())
+            DSCard(padding: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Keep the annotation visible even when the place spans two lines.
+                    Color.clear
+                        .frame(minHeight: 84, maxHeight: .infinity)
+                        .overlay { mapPreview }
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    HStack(spacing: DSSpacing.xs) {
+                        VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                            Text(locationLabel)
+                                .dsText(.subheadline.weight(.semibold))
+                                .lineLimit(2)
+                            Text(locationFetchedAt.map { ChinaDisplayTime.compact($0) } ?? "车辆位置")
+                                .dsText(.caption.monospacedDigit(), color: DSColor.textSecondary)
                         }
+                        Spacer(minLength: 0)
+                        HomeDisclosure()
                     }
-                    .mapStyle(.standard(pointsOfInterest: .excludingAll))
-                    .environment(\.locale, locale)
-                    .id(locationKey)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                } else {
-                    MapBackground(hasLocation: false)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, DSSpacing.md)
+                    .padding(.vertical, DSSpacing.sm)
                 }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(locationFetchedAt.map { "车辆位置 · " + ChinaDisplayTime.compact($0) } ?? "车辆位置")
-                        .font(.system(size: 10))
-                        .foregroundStyle(DSColor.textSecondary)
-                    Text(locationLabel)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DSColor.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 11))
-                .padding(8)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .contentShape(RoundedRectangle(cornerRadius: 18))
+            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .accessibilityLabel("车辆位置，\(locationLabel)")
+        .accessibilityValue(locationFetchedAt.map { ChinaDisplayTime.compact($0) } ?? "")
+        .accessibilityHint(BetterBlueApp.offlineReview ? "查看模拟定位说明" : "打开车辆地图")
+    }
+
+    @ViewBuilder private var mapPreview: some View {
+        if let coordinate {
+            Map(initialPosition: .region(MKCoordinateRegion(
+                center: coordinate, latitudinalMeters: 850, longitudinalMeters: 850
+            )), interactionModes: []) {
+                Annotation("车辆位置", coordinate: coordinate) {
+                    Image(systemName: "car.fill")
+                        .dsText(.subheadline.weight(.semibold), color: DSColor.textOnAccent)
+                        .frame(width: 34, height: 34)
+                        .background(DSColor.accent, in: Circle())
+                        .overlay { Circle().strokeBorder(DSColor.surface, lineWidth: 2) }
+                        .shadow(color: DSColor.heroShadow, radius: 4, y: 2)
+                }
+            }
+            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .environment(\.locale, locale)
+            .id(locationKey)
+        } else {
+            MapBackground(hasLocation: false)
+                .overlay {
+                    Image(systemName: "location.slash")
+                        .dsText(.title3.weight(.medium), color: DSColor.textSecondary)
+                }
+        }
     }
 }
 
@@ -518,15 +514,13 @@ private struct HomeLocationCard: View {
 
 struct MapBackground: View {
     let hasLocation: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Canvas { context, size in
             let w = size.width, h = size.height
-            let isDark = colorScheme == .dark
             // Match the current appearance for the map placeholder.
             context.fill(Path(CGRect(origin: .zero, size: size)),
-                         with: .color(Color(hex: isDark ? 0x171F2A : 0xEDF1EA)))
+                         with: .color(DSColor.surfaceElevated))
 
             // 街区块（浅一级）
             let blocks: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
@@ -539,7 +533,7 @@ struct MapBackground: View {
             for b in blocks {
                 let r = CGRect(x: b.0 * w, y: b.1 * h, width: b.2 * w, height: b.3 * h)
                 context.fill(Path(roundedRect: r, cornerRadius: 3),
-                             with: .color(Color(hex: isDark ? 0x242F3D : 0xDCE6D9)))
+                             with: .color(DSColor.fillSoft))
             }
 
             // 道路网（十字 + 斜向）
@@ -553,13 +547,13 @@ struct MapBackground: View {
             roads.move(to: CGPoint(x: w * 0.70, y: 0))
             roads.addLine(to: CGPoint(x: w * 0.74, y: h))
             context.stroke(roads,
-                           with: .color(Color(hex: isDark ? 0x465469 : 0xFFFFFF)),
+                           with: .color(DSColor.surface),
                            lineWidth: 2.5)
 
             // 定位有效时，地图略微提亮强调（不画假坐标点）
             if !hasLocation {
                 context.fill(Path(CGRect(origin: .zero, size: size)),
-                             with: .color((isDark ? Color.black : Color.white).opacity(0.12)))
+                             with: .color(DSColor.canvas.opacity(0.12)))
             }
         }
     }
@@ -568,28 +562,30 @@ struct MapBackground: View {
 // MARK: - ⑤ 聚合功能入口（单一容器）
 
 enum HomeFeatureID: String, CaseIterable {
-    case digitalKey, userSettings, safety, diagnostics, trips, reservation, notifications, more
+    case digitalKey, userSettings, safety, diagnostics, trips, reservation, notifications, simulation, more
 
     var title: String {
         switch self {
         case .digitalKey: "蓝牙钥匙管理"
         case .userSettings: "用户设定"
-        case .safety: "安全"
+        case .safety: "车况详情"
+        case .simulation: "编辑模拟状态"
         case .diagnostics: "车辆诊断"
         case .trips: "行程与油耗"
         case .reservation: "预约启动"
         case .notifications: "提醒设置"
-        case .more: "更多"
+        case .more: "更多服务"
         }
     }
     var icon: String {
         switch self {
         case .digitalKey: "key.fill"
         case .userSettings: "slider.horizontal.3"
-        case .safety: "shield.lefthalf.filled"
+        case .safety: "car.top.door.front.left.open"
+        case .simulation: "slider.horizontal.3"
         case .diagnostics: "stethoscope"
         case .trips: "road.lanes"
-        case .reservation: "clock.badge.checkmark"
+        case .reservation: "calendar.badge.clock"
         case .notifications: "bell.badge"
         case .more: "ellipsis.circle"
         }
@@ -597,32 +593,68 @@ enum HomeFeatureID: String, CaseIterable {
 }
 
 struct HomeFeatureList: View {
+    let vehicle: BBVehicle
     let onSelect: (HomeFeatureID) -> Void
 
-    private let entries: [HomeFeatureID] = [.reservation, .diagnostics, .trips, .userSettings]
+    private var entries: [HomeFeatureID] {
+        var items: [HomeFeatureID] = [.safety, .reservation, .diagnostics, .trips]
+        if vehicle.bleFunc == "1", vehicle.account?.brandEnum != .fake { items.append(.digitalKey) }
+        items.append(vehicle.account?.brandEnum == .fake ? .simulation : .userSettings)
+        return items + [.more]
+    }
+
+    private func detail(_ item: HomeFeatureID) -> String? {
+        let fake = vehicle.account?.brandEnum == .fake
+        switch item {
+        case .safety:
+            if vehicle.reportedDoors?.anyOpen == true { return "车门未关" }
+            if vehicle.anyReportedWindowOpen == true { return "车窗未关" }
+            if vehicle.trunkOpen == true { return "后备箱未关" }
+            return "门窗 · 胎压"
+        case .diagnostics:
+            if let faults = vehicle.cabinStatus?.kiaFaults, !faults.isEmpty { return "\(faults.count) 项提示" }
+            return fake ? "模拟车辆" : nil
+        case .simulation: return "仅本地"
+        case .digitalKey: return "微信小程序"
+        case .reservation: return fake ? "仅预览" : nil
+        case .trips: return fake ? "模拟油量与里程" : nil
+        default: return nil
+        }
+    }
 
     var body: some View {
-        // 精简后台风：无图标、无分割线，只保留文字 + 箭头。
-        VStack(spacing: 0) {
-            ForEach(entries, id: \.self) { item in
-                Button { onSelect(item) } label: {
-                    HStack(spacing: 0) {
-                        Text(item.title)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(DSColor.textPrimary)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(DSColor.textTertiary)
+        DSCard(padding: 0) {
+            VStack(spacing: 0) {
+                ForEach(entries, id: \.self) { item in
+                    Button { onSelect(item) } label: {
+                        HStack(spacing: DSSpacing.sm) {
+                            Image(systemName: item.icon)
+                                .dsText(.body.weight(.medium))
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            Text(item.title).dsText(DSTypography.rowLabel)
+                            Spacer(minLength: 0)
+                            if let subtitle = detail(item) {
+                                Text(subtitle)
+                                    .font(.footnote)
+                                    .foregroundStyle(DSColor.textSecondary)
+                                    .multilineTextAlignment(.trailing)
+                                    .lineLimit(2)
+                            }
+                            HomeDisclosure()
+                        }
+                        .padding(.vertical, DSSpacing.sm)
+                        .frame(minHeight: 56)
+                        .padding(.horizontal, DSSpacing.md)
+                        .contentShape(Rectangle())
                     }
-                    .frame(height: 50)
-                    .padding(.horizontal, 16)
-                    .contentShape(Rectangle())
+                    .buttonStyle(DSPressStyle())
+                    if item != entries.last {
+                        Divider().padding(.leading, DSSpacing.md + 24 + DSSpacing.sm)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
     }
 }
 
@@ -632,41 +664,40 @@ struct HomeVehicleFooter: View {
     let vehicle: BBVehicle
     let odometerText: String?
     let onMore: () -> Void
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            footerLine("车型号", value: vehicle.model, emphasized: true)
-            footerLine("公里数", value: odometerText ?? "未记录")
-            footerLine("车架号", value: vehicle.vin, truncates: true)
-
-            Button(action: onMore) {
-                HStack(spacing: 5) {
-                    Text("更多车辆信息")
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
+        Button(action: onMore) {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                HStack(spacing: DSSpacing.xs) {
+                    Text(vehicle.model.isEmpty ? "车辆信息" : vehicle.model)
+                        .dsText(.headline)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    Text("更多信息").dsText(.footnote, color: DSColor.textSecondary)
+                        .layoutPriority(1)
+                    HomeDisclosure()
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DSColor.accent)
-                .padding(.horizontal, 6)
-                .contentShape(Rectangle())
+                HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xs) {
+                    Text("总里程").dsText(.subheadline, color: DSColor.textSecondary)
+                    Text(odometerText ?? "未记录")
+                        .dsText(.title3.weight(.semibold).monospacedDigit())
+                }
+                HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xs) {
+                    Text("车架号")
+                    Text(vehicle.vin.isEmpty ? "未记录" : "•••• " + String(vehicle.vin.suffix(4)))
+                        .monospaced()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .dsText(.footnote, color: DSColor.textSecondary)
             }
-            .buttonStyle(.glass)
-            .padding(.top, 4)
+            .multilineTextAlignment(.leading)
+            .padding(DSSpacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 18)
-    }
-
-    private func footerLine(_ title: String, value: String, emphasized: Bool = false, truncates: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("\(title)：")
-                .foregroundStyle(DSColor.textTertiary)
-            Text(value)
-                .foregroundStyle(emphasized ? DSColor.textSecondary : DSColor.textTertiary)
-                .lineLimit(1)
-                .truncationMode(truncates ? .middle : .tail)
-        }
-        .font(.system(size: emphasized ? 13 : 11, weight: emphasized ? .semibold : .regular))
+        .buttonStyle(DSPressStyle())
+        .accessibilityHint("查看完整车辆信息")
     }
 }
 

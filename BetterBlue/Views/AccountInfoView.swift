@@ -14,10 +14,95 @@ struct AccountInfoView: View {
     var transition: Namespace.ID?
 
     var body: some View {
-        if account.usesChinaControlPIN {
+        if account.isSimulatedAccount {
+            SimulatedAccountView(account: account)
+                .id(account.id)
+        } else if account.usesChinaControlPIN {
             AccountSecurityView(account: account)
         } else {
             LoginCredentialsView(account: account, transition: transition)
+        }
+    }
+}
+
+private struct SimulatedAccountView: View {
+    let account: BBAccount
+    @State private var fakeVehicles: [BBVehicle] = []
+
+    var body: some View {
+        let owned = account.safeVehicles.filter {
+            $0.isLive && $0.account === account && $0.accountId == account.id
+        }.sorted { $0.sortOrder < $1.sortOrder }
+        let visible = owned.filter { !$0.isHidden }
+
+        DSForm {
+            Section {
+                DSInfoRow("模拟账号", value: account.simulationNumber, symbol: "person.crop.circle")
+            } footer: {
+                Text(BBAccount.offlineReview
+                     ? "隔离模拟中的修改仅在本次预览中有效。"
+                     : "模拟车况保存在车库中，操作不会向真实车辆发送指令。")
+            }
+
+            // Legacy test logins can use the simulator without owning editable .fake cars.
+            if account.brandEnum == .fake {
+                FakeVehicleListView(vehicles: $fakeVehicles, accountId: account.id)
+            }
+            HiddenVehiclesSection(vehicles: owned.filter(\.isHidden))
+            AccountRemovalSection(account: account)
+        }
+        // The list saves the relationship itself. Never replace it with the visible subset.
+        .onChange(of: visible, initial: true) { fakeVehicles = visible }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .navigationTitle("模拟账号管理")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct HiddenVehiclesSection: View {
+    let vehicles: [BBVehicle]
+    @Environment(\.modelContext) private var modelContext
+    @State private var restoreFailed = false
+
+    var body: some View {
+        if !vehicles.isEmpty {
+            Section {
+                ForEach(vehicles, id: \.id) { vehicle in
+                    HStack {
+                        DSInfoRow(vehicle.displayName, value: vehicle.vin, symbol: "car.side")
+                        Button {
+                            guard vehicle.isLive, vehicle.isHidden, vehicle.modelContext === modelContext,
+                                  let owner = vehicle.account, owner.id == vehicle.accountId,
+                                  owner.modelContext === modelContext, !owner.isDeleted,
+                                  owner.safeVehicles.contains(where: { $0 === vehicle }) else {
+                                restoreFailed = true
+                                return
+                            }
+                            vehicle.isHidden = false
+                            do {
+                                try modelContext.save()
+                            } catch {
+                                vehicle.isHidden = true
+                                restoreFailed = true
+                                BBLogger.error(.app, "Failed to show vehicle: \(error)")
+                            }
+                        } label: {
+                            Text("显示")
+                                .expandedTapTarget()
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(DSColor.accent)
+                    }
+                }
+            } header: {
+                Text("隐藏的车辆")
+            }
+            .alert("未能恢复显示车辆", isPresented: $restoreFailed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("请检查车辆是否仍属于此账号，然后重试。")
+            }
         }
     }
 }
@@ -39,7 +124,6 @@ struct LoginCredentialsView: View {
     @State private var showingPinDialog = false
     @State private var showingRefreshTDialog = false
     @State private var isResetting = false
-    @State private var fakeVehicles: [BBVehicle] = []
     /// Hyundai Europe only. Mirrors the same flag in `AddAccountView`
     /// — when true the credentials section surfaces "Change Refresh
     /// Token" instead of "Change Password". Initialised on appear
@@ -70,13 +154,23 @@ struct LoginCredentialsView: View {
     }
 
     var body: some View {
+        // AccountSecurityView can also push this destination directly.
+        if account.isSimulatedAccount {
+            SimulatedAccountView(account: account)
+                .id(account.id)
+        } else {
+            credentialsForm
+        }
+    }
+
+    private var credentialsForm: some View {
         DSForm {
             Section {
                 DSInfoRow("用户名", value: account.username)
                 DSInfoRow("品牌", value: account.regionEnum == .china
                           ? (ChinaBrandProfile.allCases.first { $0.brand == account.brandEnum }?.displayName ?? account.brandEnum.displayName)
                           : account.brandEnum.displayName, symbol: "car.side")
-                DSInfoRow("地区", value: account.regionEnum.rawValue)
+                DSInfoRow("地区", value: account.regionEnum.displayName)
             } header: {
                 Text("账号信息")
             }
@@ -139,7 +233,7 @@ struct LoginCredentialsView: View {
                                 showingRefreshTokenInfo = true
                             }
                         } label: {
-                            Text(useToken ? "Use Password" : "Use Refresh Token")
+                            Text(useToken ? "改用密码" : "改用刷新令牌")
                                 .expandedTapTarget()
                         }
                         .font(.caption)
@@ -179,32 +273,7 @@ struct LoginCredentialsView: View {
                 }
             }
 
-            // Hidden vehicles section
-            let hiddenVehicles = account.safeVehicles.filter(\.isHidden)
-            if !hiddenVehicles.isEmpty {
-                Section {
-                    ForEach(hiddenVehicles, id: \.id) { bbVehicle in
-                        HStack {
-                            DSInfoRow(bbVehicle.displayName, value: bbVehicle.vin, symbol: "car.side")
-                            Button {
-                                bbVehicle.isHidden = false
-                                do {
-                                    try modelContext.save()
-                                } catch {
-                                    BBLogger.error(.app, "Failed to show vehicle: \(error)")
-                                }
-                            } label: {
-                                Text("显示")
-                                    .expandedTapTarget()
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(DSColor.accent)
-                        }
-                    }
-                } header: {
-                    Text("隐藏的车辆")
-                }
-            }
+            HiddenVehiclesSection(vehicles: account.safeVehicles.filter(\.isHidden))
 
             // Show success/error messages from credential changes
             if let successMessage {
@@ -222,13 +291,16 @@ struct LoginCredentialsView: View {
                 }
             }
         }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
         .navigationTitle("登录凭据与会话")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(isLoading)
         .overlay {
             if isLoading {
                 ProgressView()
-                    .scaleEffect(1.5)
+                    .controlSize(.large)
+                    .accessibilityLabel("正在保存登录信息")
             }
         }
         .alert("更新本机登录密码", isPresented: $showingPasswordDialog) {
@@ -275,7 +347,6 @@ struct LoginCredentialsView: View {
             }
         }
         .onAppear {
-            fakeVehicles = account.safeVehicles
             // Match the UI mode to the account's current auth state.
             // A genuine refresh-token account has NO password — only
             // then do we start in refresh-token mode. Password accounts

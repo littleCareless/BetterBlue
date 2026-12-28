@@ -51,9 +51,9 @@ func getAppGroupStoreURL() throws -> URL {
             code: 1001,
             userInfo: [
                 NSLocalizedDescriptionKey:
-                    "Vehicle data not accessible. Please open the BetterBlue app first to sync your vehicles.",
+                    "无法访问车辆数据，请先打开驰弦同步车辆。",
                 NSLocalizedRecoverySuggestionErrorKey:
-                    "Open the BetterBlue app and try again."
+                    "请打开驰弦后重试。"
             ],
         )
     }
@@ -244,7 +244,11 @@ func cleanupDuplicateVehicles(container: ModelContainer) {
 /// Free personal teams can't provision iCloud, so CloudKit must be off
 /// or ModelContainer creation fails on a non-existent container.
 var isICloudAvailable: Bool {
-    FileManager.default.ubiquityIdentityToken != nil
+    #if BB_DISABLE_CLOUDKIT
+    false
+    #else
+    !BBAccount.offlineReview && FileManager.default.ubiquityIdentityToken != nil
+    #endif
 }
 
 func createSharedModelContainer(enableCloudKit: Bool = true) throws -> ModelContainer {

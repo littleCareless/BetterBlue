@@ -16,6 +16,7 @@ struct PhoneAppearanceSync: ViewModifier {
     }
 
     private func publish() {
+        guard !BetterBlueApp.offlineReview else { return }
         WidgetVehicleSummary.publishTheme(mode)
         PhoneThemeSession.shared.publish(mode, dark: mode == "system" ? scheme == .dark : mode == "dark")
     }
@@ -40,6 +41,13 @@ private final class PhoneThemeSession: NSObject, WCSessionDelegate {
 
     private func send() {
         let session = WCSession.default
+        #if DEBUG
+        if session.activationState == .activated, ProcessInfo.processInfo.arguments.contains("-CheckPairedWatch") {
+            let info = ["paired": session.isPaired, "installed": session.isWatchAppInstalled,
+                        "reachable": session.isReachable]
+            try? JSONEncoder().encode(info).write(to: URL.documentsDirectory.appendingPathComponent("watch-check.json"), options: .atomic)
+        }
+        #endif
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
               !latest.isEmpty, session.applicationContext as? [String: String] != latest else { return }
         do { try session.updateApplicationContext(latest) }

@@ -72,8 +72,18 @@ final class VehicleRefreshCoordinator {
 
     func state(for vehicle: BBVehicle) -> RequestState { states[vehicle.id] ?? RequestState() }
 
+    func allowsRefresh(for account: BBAccount, reason: Reason) -> Bool {
+        if BBAccount.offlineReview { return account.isSimulatedAccount && reason == .manualRefresh }
+        guard account.requiresChinaManualRefresh else { return true }
+        #if os(watchOS)
+        return false
+        #else
+        return ChinaRefreshPolicy.allows(reason, active: foreground == true && !suspended)
+        #endif
+    }
+
     func isStale(_ vehicle: BBVehicle, now: Date = .now) -> Bool {
-        if vehicle.isChinaKia {
+        if vehicle.account?.requiresChinaManualRefresh == true {
             return ChinaRefreshPolicy.stale(vehicle.lastSuccessfulStatusFetch ?? vehicle.lastUpdated ?? vehicle.syncDate, now: now)
         }
         guard let fetched = vehicle.lastSuccessfulStatusFetch else { return true }
@@ -82,6 +92,7 @@ final class VehicleRefreshCoordinator {
     }
 
     func lifecycle(active: Bool, background: Bool, vehicle: BBVehicle?, homeVisible: Bool, context: ModelContext) {
+        guard !BBAccount.offlineReview else { return }
         let first = !hasActivated
         if active { hasActivated = true }
         foreground = active
@@ -102,12 +113,13 @@ final class VehicleRefreshCoordinator {
         visibleID = nextID
         visibleVehicle = vehicle
         self.context = context
-        if changed || foreground != true || vehicle == nil || !homeVisible {
+        let automatic = vehicle?.isLive == true
+            && vehicle?.account.map { allowsRefresh(for: $0, reason: .periodicRefresh) } == true
+        if changed || foreground != true || !automatic || !homeVisible {
             periodic?.cancel()
             periodic = nil
         }
-        guard foreground == true, let vehicle else { return }
-        guard !vehicle.isChinaKia else { return }
+        guard foreground == true, automatic, let vehicle else { return }
         if let reason { enqueue(vehicle, context: context, reason: reason) }
         if homeVisible && periodic == nil {
             periodic = Task { [weak self, weak vehicle] in
@@ -122,7 +134,8 @@ final class VehicleRefreshCoordinator {
     }
 
     func commandCompleted(_ vehicle: BBVehicle, context: ModelContext) {
-        guard vehicle.isLive, !vehicle.isChinaKia else { return }
+        guard vehicle.isLive, let account = vehicle.account,
+              allowsRefresh(for: account, reason: .remoteCommandCompleted) else { return }
         // A response started before command acceptance cannot confirm the command.
         cancel(vehicle.id)
         enqueue(vehicle, context: context, reason: .remoteCommandCompleted)
@@ -143,7 +156,8 @@ final class VehicleRefreshCoordinator {
                 let restored = self.connected == false && connected
                 self.connected = connected
                 if restored, self.foreground == true,
-                   let vehicle = self.visibleVehicle, !vehicle.isChinaKia, let context = self.context {
+                   let vehicle = self.visibleVehicle, vehicle.isLive, let account = vehicle.account,
+                   self.allowsRefresh(for: account, reason: .networkRestored), let context = self.context {
                     self.enqueue(vehicle, context: context, reason: .networkRestored)
                 }
             }
@@ -155,18 +169,13 @@ final class VehicleRefreshCoordinator {
     @discardableResult
     func refresh(_ vehicle: BBVehicle, context: ModelContext, reason: Reason, cached: Bool = true) async throws -> VehicleStatus? {
         try Task.checkCancellation()
-        guard vehicle.isLive, !suspended || reason == .systemUpdate else { throw CancellationError() }
-        // Never merge a manual live read into a foreground cache refresh.
-        let cached = vehicle.isChinaKia && reason == .manualRefresh ? false : cached
-        // Check before joining a flight: passive callers must not initiate or await a vehicle read.
-        if vehicle.isChinaKia {
-            #if os(watchOS)
-            return nil
-            #else
-            guard ChinaRefreshPolicy.allows(reason, active: foreground == true)
-            else { return nil }
-            #endif
-        }
+        guard vehicle.isLive, let account = vehicle.account, vehicle.accountId == account.id,
+              !suspended || reason == .systemUpdate else { throw CancellationError() }
+        // A legacy Web login can still have the old form's brand. Apply the real
+        // account's policy before cache selection, scheduling or joining a flight.
+        guard allowsRefresh(for: account, reason: reason) else { return nil }
+        let china = account.requiresChinaManualRefresh
+        let cached = china ? false : cached
         let id = vehicle.id
         if let flight = flights[id] {
             if flight.cached == cached {
@@ -194,21 +203,23 @@ final class VehicleRefreshCoordinator {
             if delay > 0 {
                 try await Task.sleep(for: .seconds(delay))
             }
-            let attempts = vehicle.isChinaKia ? 1 : Configuration.retryCount
+            let attempts = china ? 1 : Configuration.retryCount
             for attempt in 0 ..< attempts {
                 try Task.checkCancellation()
-                if vehicle.isChinaKia && foreground != true { throw CancellationError() }
+                guard vehicle.isLive, vehicle.account === account, vehicle.accountId == account.id,
+                      account.requiresChinaManualRefresh == china, allowsRefresh(for: account, reason: reason)
+                else { throw CancellationError() }
                 changeState(id) { $0.lastAttempt = .now }
                 BBLogger.info(.app, "[vehicle-refresh] request reason=\(reason.rawValue) cloud=\(cached) attempt=\(attempt + 1)")
                 do {
-                    guard let account = vehicle.account else { throw CancellationError() }
                     let requestStarted = Date()
                     var status = try await account.fetchVehicleStatus(
                         for: vehicle, modelContext: context, cached: cached, bypassLocalCache: true,
-                        singleAttempt: vehicle.isChinaKia
+                        singleAttempt: china, reason: reason
                     )
                     try Task.checkCancellation()
-                    guard flights[id]?.id == requestID, vehicle.isLive else { throw CancellationError() }
+                    guard flights[id]?.id == requestID, vehicle.isLive, vehicle.account === account,
+                          vehicle.accountId == account.id else { throw CancellationError() }
                     let previousReport = vehicle.syncDate
                     if vehicle.isChinaKia {
                         if reason == .manualRefresh, status.location.hasCoordinates,
@@ -243,7 +254,7 @@ final class VehicleRefreshCoordinator {
                         if vehicle.isChinaKia, reason == .manualRefresh {
                             KiaChinaAPIClient.clearBatteryProtection(accountId: vehicle.accountId, requestStarted: requestStarted)
                         }
-                        if reason != .systemUpdate {
+                        if reason != .systemUpdate && !BBAccount.offlineReview {
                             LiveActivityManager.shared.updateActivity(for: vehicle, status: status, modelContext: context)
                             WidgetCenter.shared.reloadTimelines(ofKind: "BetterBlueWidget")
                         }
@@ -362,7 +373,7 @@ final class VehiclePlaceCache {
     private func key(_ id: UUID) -> String { "vehicle.place.zh.v1." + id.uuidString }
 
     func name(for vehicle: BBVehicle) -> String? {
-        guard let point = vehicle.location, point.hasCoordinates else { return nil }
+        guard !BBAccount.offlineReview, vehicle.isLive, let point = vehicle.location, point.hasCoordinates else { return nil }
         let place = entries[vehicle.id] ?? UserDefaults.standard.data(forKey: key(vehicle.id)).flatMap {
             try? JSONDecoder().decode(Place.self, from: $0)
         }
@@ -371,6 +382,7 @@ final class VehiclePlaceCache {
     }
 
     func resolve(_ vehicle: BBVehicle) {
+        guard !BBAccount.offlineReview, vehicle.isLive else { return }
         let id = vehicle.id
         guard let point = vehicle.location, point.hasCoordinates, name(for: vehicle) == nil,
               pending[id] != point else { return }

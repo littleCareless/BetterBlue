@@ -16,50 +16,62 @@ struct WatchVehicleSettingsView: View {
     @State private var appSettings = AppSettings.shared
     @State private var showingDiagnostics = false
 
-    // Get the latest vehicle from the query
-    @Query private var allVehicles: [BBVehicle]
-    private var currentVehicle: BBVehicle {
-        allVehicles.first(where: { $0.vin == vehicle.vin }) ?? vehicle
+    private static let backgroundTitles = [
+        "charcoal": "炭灰", "deepBlue": "深蓝", "midnightBlue": "午夜蓝", "forestGreen": "森林绿",
+        "deepPurple": "深紫", "darkBrown": "深棕", "slate": "岩灰", "darkRed": "深红"
+    ]
+
+    @Query(sort: \BBVehicle.sortOrder) private var allVehicles: [BBVehicle]
+
+    private var complicationSelection: String {
+        guard let saved = appSettings.watchComplicationSelection else { return "" }
+        guard let car = WatchVehicleSelection.resolve(saved, among: allVehicles) else { return "unavailable" }
+        return WatchVehicleSelection.key(car)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Units") {
-                    Picker("Distance", selection: $appSettings.preferredDistanceUnit) {
+                Section("单位") {
+                    Picker("距离", selection: $appSettings.preferredDistanceUnit) {
                         ForEach([Distance.Units.miles, Distance.Units.kilometers], id: \.self) { unit in
-                            Text(unit.rawValue.capitalized)
+                            Text(unit.displayName)
                                 .tag(unit)
                         }
                     }
                 }
 
-                Section("Complication") {
-                    // Which vehicle the watch-face ring tracks. "" tags the
-                    // follow-the-first-vehicle default; a VIN pins one.
-                    Picker("Vehicle", selection: Binding(
-                        get: { appSettings.watchComplicationVIN ?? "" },
-                        set: { appSettings.watchComplicationVIN = $0.isEmpty ? nil : $0 }
+                Section("表盘复杂功能") {
+                    Picker("车辆", selection: Binding(
+                        get: { complicationSelection },
+                        set: {
+                            guard $0 != "unavailable" else { return }
+                            appSettings.watchComplicationSelection = $0.isEmpty ? nil : $0
+                        }
                     )) {
-                        Text("First vehicle").tag("")
-                        ForEach(allVehicles.filter { !$0.isHidden }.sorted { $0.sortOrder < $1.sortOrder }) { v in
-                            Text(v.displayName).tag(v.vin)
+                        Text("跟随首辆车").tag("")
+                        if complicationSelection == "unavailable" {
+                            Text("请重新选车").tag("unavailable").disabled(true)
+                        }
+                        ForEach(allVehicles.filter { WatchVehicleSelection.available($0) }) { v in
+                            let note = v.account?.isSimulatedAccount == true ? "模拟" : "尾号 " + String(v.vin.suffix(6))
+                            Text("\(v.displayName) · \(note)").tag(WatchVehicleSelection.key(v))
                         }
                     }
 
-                    Picker("Color", selection: $appSettings.watchComplicationColor) {
+                    Picker("颜色", selection: $appSettings.watchComplicationColor) {
                         ForEach(WatchComplicationColor.allCases) { option in
                             HStack {
                                 Circle()
                                     .fill(option.color ?? .white)
                                     .frame(width: 12, height: 12)
-                                Text(option.displayName)
+                                Text(option.watchTitle)
                             }
                             .tag(option)
                         }
                     }
                 }
-                Section("Watch Background") {
+                Section("手表背景") {
                     ForEach(BBVehicle.availableWatchBackgrounds, id: \.name) { background in
                         Button {
                             updateWatchBackground(to: background.name)
@@ -78,39 +90,40 @@ struct WatchVehicleSettingsView: View {
                                             .stroke(Color.primary.opacity(0.3), lineWidth: 0.5),
                                     )
 
-                                Text(background.displayName)
+                                Text(Self.backgroundTitles[background.name] ?? background.displayName)
                                     .foregroundColor(.primary)
 
                                 Spacer()
 
-                                if currentVehicle.watchBackgroundColorName == background.name {
+                                if vehicle.watchBackgroundColorName == background.name {
                                     Image(systemName: "checkmark")
                                         .foregroundColor(.blue)
                                 }
                             }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(vehicle.watchBackgroundColorName == background.name ? .isSelected : [])
                     }
                 }
 
-                Section("Debug") {
+                Section("诊断") {
                     Button {
                         showingDiagnostics = true
                     } label: {
                         HStack {
                             Image(systemName: "info.circle")
-                            Text("Sync Diagnostics")
+                            Text("同步诊断")
                         }
                         .foregroundColor(.blue)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle("车辆设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
                 }
@@ -122,12 +135,29 @@ struct WatchVehicleSettingsView: View {
     }
 
     private func updateWatchBackground(to colorName: String) {
-        currentVehicle.watchBackgroundColorName = colorName
+        guard WatchVehicleSelection.available(vehicle), vehicle.modelContext === modelContext else { return }
+        vehicle.watchBackgroundColorName = colorName
 
         do {
             try modelContext.save()
         } catch {
             print("❌ [WatchSettings] Failed to save watch background: \(error)")
+        }
+    }
+}
+
+private extension WatchComplicationColor {
+    var watchTitle: String {
+        switch self {
+        case .automatic: "跟随表盘"
+        case .green: "绿色"
+        case .blue: "蓝色"
+        case .red: "红色"
+        case .orange: "橙色"
+        case .yellow: "黄色"
+        case .purple: "紫色"
+        case .pink: "粉色"
+        case .teal: "蓝绿"
         }
     }
 }
@@ -151,7 +181,7 @@ struct WatchVehicleSettingsView: View {
     let sampleVehicle = BBVehicle(from: Vehicle(
         vin: "test",
         regId: "test",
-        model: "Ioniq 5",
+        model: "凯酷",
         accountId: UUID(),
         fuelType: .gas,
         generation: 3,

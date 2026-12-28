@@ -201,6 +201,38 @@ class BBVehicle {
         isChinaKia ? cabinStatus?.running(for: fuelType) : climateStatus?.airControlOn
     }
 
+    var reportedSetPoint: String? { reportedSetPoint(in: .celsius) }
+
+    func reportedSetPoint(in units: Temperature.Units) -> String? {
+        guard reportedAirOn == true else { return nil }
+        if account?.brandEnum == .fake, let extreme = debugConfiguration?.simulatedExtreme {
+            return extreme == .low ? "最低温" : "最高温"
+        }
+        let value = isChinaKia ? cabinStatus?.activeSetPoint(for: fuelType) : climateStatus?.temperature
+        guard let value, value.isPlausibleForDisplay else { return nil }
+        return value.units.format(value.value, to: units)
+    }
+
+    var reportedDoors: KiaOpeningPositions? {
+        if isChinaKia, let body = cabinStatus?.kiaBody { return body.doors }
+        guard let doorOpen else { return nil }
+        return .init(frontLeft: doorOpen.frontLeft, frontRight: doorOpen.frontRight,
+                     backLeft: doorOpen.backLeft, backRight: doorOpen.backRight)
+    }
+
+    var reportedWindows: KiaOpeningPositions? {
+        if isChinaKia, let body = cabinStatus?.kiaBody { return body.windows }
+        guard let windowOpen else { return nil }
+        if isChinaKia, let summary = cabinStatus?.windowsOpen, windowOpen.anyOpen != summary { return nil }
+        return .init(frontLeft: windowOpen.frontLeft, frontRight: windowOpen.frontRight,
+                     backLeft: windowOpen.backLeft, backRight: windowOpen.backRight)
+    }
+
+    var anyReportedWindowOpen: Bool? {
+        if isChinaKia, let body = cabinStatus?.kiaBody { return body.windows.anyOpen }
+        return reportedWindows?.anyOpen ?? cabinStatus?.windowsOpen
+    }
+
     var maybeMarketOptions: VehicleMarketOptions? = nil
     var marketOptions: VehicleMarketOptions { maybeMarketOptions ?? .generic }
 
@@ -280,9 +312,28 @@ extension BBVehicle {
         evStatus = nil
         if let range = status.gasRange { gasRange = range }
         if status.location.latitude != 0 || status.location.longitude != 0 { location = status.location }
-        if status.lockStatus != .unknown { lockStatus = status.lockStatus }
+        if isChinaKia, let body = status.cabinStatus?.kiaBody {
+            // Keep legacy projections (including Watch and widgets) on this
+            // frame. Missing positions or lock state invalidate older ones.
+            lockStatus = body.lockStatus
+            doorOpen = status.doorOpen
+            windowOpen = status.windowOpen
+            trunkOpen = body.trunkOpen
+            hoodOpen = body.hoodOpen
+            sunroofOpen = body.sunroofOpen
+            engineOn = status.engineOn
+            climateStatus = status.hasClimateReading == false ? nil : status.climateStatus
+        } else {
+            if status.lockStatus != .unknown { lockStatus = status.lockStatus }
+            if let value = status.doorOpen { doorOpen = value }
+            if let value = status.windowOpen { windowOpen = value }
+            if let value = status.trunkOpen { trunkOpen = value }
+            if let value = status.hoodOpen { hoodOpen = value }
+            if let value = status.sunroofOpen { sunroofOpen = value }
+            if let value = status.engineOn { engineOn = value }
+            if status.hasClimateReading != false { climateStatus = status.climateStatus }
+        }
         if let cabin = status.cabinStatus { cabinStatus = cabin }
-        if status.hasClimateReading != false { climateStatus = status.climateStatus }
         if let odometer = status.odometer {
             self.odometer = odometer
         }
@@ -290,13 +341,7 @@ extension BBVehicle {
         // Update additional status fields
         if isChinaKia { battery12V = nil }
         else if let value = status.battery12V { battery12V = value }
-        if let value = status.doorOpen { doorOpen = value }
-        if let value = status.windowOpen { windowOpen = value }
-        if let value = status.trunkOpen { trunkOpen = value }
-        if let value = status.hoodOpen { hoodOpen = value }
-        if let value = status.sunroofOpen { sunroofOpen = value }
         if let value = status.accessoryOn { accessoryOn = value }
-        if let value = status.engineOn { engineOn = value }
         if let value = status.tirePressureWarning { tirePressureWarning = value }
     }
 

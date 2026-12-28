@@ -3,6 +3,7 @@
 //  预约启动：定时启动引擎与空调设定
 //
 
+import Accessibility
 import BetterBlueKit
 import SwiftData
 import SwiftUI
@@ -31,6 +32,7 @@ struct EngineReservationView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.displayScale) private var displayScale
 
     @State private var date = Date.now.addingTimeInterval(3600)
@@ -54,9 +56,12 @@ struct EngineReservationView: View {
 
     private var isBusy: Bool { busyAction != nil }
     private var isSynced: Bool { loadState == .synced && cachedAt == nil }
-    private var profileUnavailable: Bool { profile?.option.fields.isEmpty != false }
-    private var supportsTemperature: Bool { profile?.option.int("hvacTempType") != nil }
-    private var supportsHeating: Bool { profile?.option.int("heating1") == 1 }
+    private var simulated: Bool { vehicle.account?.brandEnum == .fake }
+    private var profileUnavailable: Bool { !simulated && profile?.option.fields.isEmpty != false }
+    private var supportsTemperature: Bool { simulated || profile?.option.int("hvacTempType") != nil }
+    private var supportsHeating: Bool {
+        simulated ? vehicle.sceneRearHeating == true : profile?.option.int("heating1") == 1
+    }
     private var heatingLabel: String { "加热功能" }
 
     private var draft: KiaEngineReservation.Draft {
@@ -71,13 +76,45 @@ struct EngineReservationView: View {
     }
 
     var body: some View {
+        if simulated {
+            // Reuse the real editor without installing refresh, receipt or
+            // submission handlers. A preview never schedules a future action.
+            DSPage {
+                DSCard {
+                    VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                        Label("模拟预约", systemImage: "calendar.badge.clock").font(.headline)
+                        Text("可以试选时间和空调场景。退出后不保存，也不会在指定时间启动车辆。")
+                            .font(.footnote).foregroundStyle(DSColor.textSecondary)
+                        Text(SimulatedClimate.rearHeatingNotice)
+                            .font(.footnote).foregroundStyle(DSColor.textSecondary)
+                    }
+                }
+                scheduleCard
+                climateCard
+                DSCardSection(title: "计划预览") {
+                    TimelineView(.everyMinute) { time in
+                        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                            Text(draftSummary).font(.subheadline.monospacedDigit())
+                            if !draft.isFuture(asOf: time.date) {
+                                Label("请选择晚于当前时间的启动时间", systemImage: "clock")
+                                    .font(.footnote).foregroundStyle(DSColor.warning)
+                            }
+                        }
+                    }
+                }
+            }
+            .environment(\.timeZone, KiaEngineReservation.timeZone)
+            .environment(\.calendar, KiaEngineReservation.calendar)
+            .navigationTitle("预约预览")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            connectedReservation
+        }
+    }
+
+    private var connectedReservation: some View {
         DSPage {
             statusCard
-            receiptCard
-
-            if let feedback {
-                feedbackBanner(feedback)
-            }
 
             scheduleCard
                 .disabled(busyAction == .saving || busyAction == .canceling)
@@ -85,7 +122,11 @@ struct EngineReservationView: View {
             climateCard
                 .disabled(busyAction == .saving || busyAction == .canceling)
 
+            if let feedback {
+                feedbackBanner(feedback)
+            }
             actionSection
+            receiptCard
 
             KiaPageReadings(vehicle, .reservation)
             DSCardSection(title: "温馨提醒") {
@@ -96,6 +137,9 @@ struct EngineReservationView: View {
                 }
                 .dsText(DSTypography.caption, color: DSColor.textSecondary)
             }
+        }
+        .onChange(of: feedback) { _, result in
+            if let result { AccessibilityNotification.Announcement(result.text).post() }
         }
         .environment(\.timeZone, KiaEngineReservation.timeZone)
         .environment(\.calendar, KiaEngineReservation.calendar)
@@ -122,13 +166,13 @@ struct EngineReservationView: View {
             Button("替换预约") { Task { await save() } }
             Button("返回编辑", role: .cancel) {}
         } message: {
-            Text("保存后会覆盖车辆现有的预约启动设置。")
+            Text("\(vehicle.displayName)\n\(currentPlan)\n将替换为 \(draftSummary)")
         }
         .confirmationDialog("确认取消当前预约？", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("取消预约", role: .destructive) { Task { await cancel() } }
             Button("保留预约", role: .cancel) {}
         } message: {
-            Text("取消后车辆将不会在原定时间自动启动。")
+            Text("\(vehicle.displayName)\n\(currentPlan)\n取消后将移除这条启动计划。")
         }
     }
 
@@ -147,7 +191,7 @@ struct EngineReservationView: View {
                             Text("尚未到预约时间。保存成功仅表示预约已登记。")
                             if let reminder = receipt.reminder { Text(reminder) }
                         } else {
-                            Text(receipt.evidence?.message ?? "已到预约时段，尚未确认车辆启动")
+                            Text(receipt.summary ?? "已到预约时段，尚未确认车辆启动")
                         }
                     }
                     if receipt.automaticFailure == true {
@@ -165,8 +209,10 @@ struct EngineReservationView: View {
             }
             if let receiptHint { Text(receiptHint) }
             if receipt?.cancelled != true {
-                Button(busyAction == .checking ? "正在核查…" : "核查执行回执") { Task { await checkReceipt() } }
-                    .disabled(isBusy)
+                DSSecondaryButton("核查执行回执", systemImage: "doc.text.magnifyingglass",
+                                  isBusy: busyAction == .checking, isEnabled: !isBusy) {
+                    Task { await checkReceipt() }
+                }
             }
         }
     }
@@ -193,9 +239,9 @@ struct EngineReservationView: View {
                     return
                 }
                 current.automaticFailure = false
-                current.observe(result)
+                current.apply(result)
                 storeReceipt(current)
-            } else { receiptHint = result.message }
+            } else { receiptHint = result.evidence.message }
         } catch {
             receiptHint = "本次查询失败，未更新执行结果。请稍后重试。"
         }
@@ -288,7 +334,10 @@ struct EngineReservationView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let existing { activeReservationSummary(existing) }
                     else { Text("上次查询没有预约") }
-                    Button("刷新预约") { Task { await load() } }.disabled(isBusy)
+                    DSSecondaryButton("刷新预约", systemImage: "arrow.clockwise",
+                                      isBusy: busyAction == .loading, isEnabled: !isBusy) {
+                        Task { await load() }
+                    }
                 } else {
                     statusHeader
                 }
@@ -357,14 +406,17 @@ struct EngineReservationView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: DSSpacing.xs) {
+                let layout = typeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xxs))
+                    : AnyLayout(HStackLayout(spacing: DSSpacing.xs))
+                layout {
                     Text(statusTitle)
                         .dsText(DSTypography.headline)
                     statusBadge
                 }
                 Text(vehicle.displayName)
                     .dsText(DSTypography.label, color: DSColor.textTertiary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: DSSpacing.xs)
@@ -418,7 +470,7 @@ struct EngineReservationView: View {
         case .unverified, .loading:
             return "预约状态"
         case .synced:
-            return existing != nil ? "已设置预约启动" : "暂无预约启动"
+            return "预约状态"
         case .failed:
             return "暂无法获取预约状态"
         }
@@ -431,7 +483,7 @@ struct EngineReservationView: View {
         case .loading:
             ("同步中", DSColor.accent, DSColor.accentSoft)
         case .synced where existing != nil:
-            ("已生效", DSColor.success, DSColor.success.opacity(0.14))
+            ("已登记", DSColor.success, DSColor.success.opacity(0.14))
         case .synced:
             ("未查到预约", DSColor.textSecondary, DSColor.fillSoft)
         case .failed:
@@ -450,7 +502,10 @@ struct EngineReservationView: View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             if let scheduledDate = reservation.prctIgniTime.date {
                 TimelineView(.everyMinute) { context in
-                    HStack(alignment: .firstTextBaseline, spacing: DSSpacing.sm) {
+                    let layout = typeSize >= .xxLarge
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xs))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DSSpacing.sm))
+                    layout {
                         Text(formatTime(scheduledDate))
                             .dsText(DSTypography.metricSmall)
                             .monospacedDigit()
@@ -462,7 +517,6 @@ struct EngineReservationView: View {
                             Text(countdown.text)
                                 .dsText(DSTypography.label, color: countdown.isPast ? DSColor.warning : DSColor.accent)
                         }
-                        Spacer(minLength: 0)
                     }
                 }
             } else {
@@ -476,24 +530,9 @@ struct EngineReservationView: View {
 
             let tags = reservationTags(reservation)
             if !tags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: DSSpacing.xs) {
-                        ForEach(tags, id: \.self) { tag in
-                            Text(tag)
-                                .dsText(DSTypography.label, color: DSColor.textSecondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(DSColor.surface)
-                                )
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .stroke(DSColor.separator, lineWidth: 1)
-                                )
-                        }
-                    }
-                }
+                Text(tags.joined(separator: " · "))
+                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(DSSpacing.md)
@@ -528,9 +567,10 @@ struct EngineReservationView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(DSColor.textTertiary)
-                        .padding(4)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressStyle())
                 .accessibilityLabel("关闭提示")
             }
         }
@@ -540,56 +580,37 @@ struct EngineReservationView: View {
 
     private var scheduleCard: some View {
         DSCardSection(title: "启动计划") {
-            VStack(alignment: .leading, spacing: 0) {
-                DSRow(
-                    icon: "calendar.badge.clock",
-                    iconTint: DSColor.accent,
-                    title: "启动时间",
-                    subtitle: "北京时间（UTC+8）",
-                    showsSeparator: true
-                ) {
-                    DatePicker(
-                        "启动时间",
-                        selection: $date,
-                        in: Date.now...,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                    .datePickerStyle(.compact)
-                    .environment(\.locale, ChinaDisplayTime.locale)
-                    .tint(DSColor.accent)
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                Label("启动时间 · 北京时间", systemImage: "calendar.badge.clock")
+                    .dsText(DSTypography.rowLabel)
+                if typeSize.isAccessibilitySize {
+                    schedulePicker("启动日期（北京）", components: .date)
+                    schedulePicker("启动时间（北京）", components: .hourAndMinute)
+                } else {
+                    schedulePicker("启动时间（北京）", components: [.date, .hourAndMinute])
                 }
 
-                VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                    HStack(spacing: DSSpacing.md) {
-                        Image(systemName: "timer")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(DSColor.textSecondary)
-                            .frame(width: 26, height: 26)
-                        Text("启动时长")
-                            .dsText(DSTypography.rowLabel)
-                        Spacer()
-                        Text("\(duration) 分钟")
-                            .dsText(DSTypography.numeric, color: DSColor.accent)
-                    }
-
-                    HStack(spacing: DSSpacing.xs) {
-                        ForEach(KiaEngineReservation.durations, id: \.self) { minutes in
-                            selectableChip(
-                                title: "\(minutes) 分钟",
-                                isSelected: duration == minutes
-                            ) {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    duration = minutes
-                                }
-                            }
+                hairline
+                Label("启动时长", systemImage: "timer")
+                    .dsText(DSTypography.rowLabel)
+                ClimateChoiceLayout {
+                    ForEach(KiaEngineReservation.durations, id: \.self) { minutes in
+                        ClimateChoiceButton(title: "\(minutes) 分钟", isSelected: duration == minutes) {
+                            duration = minutes
                         }
                     }
                 }
-                .padding(.top, DSSpacing.sm)
-                .padding(.bottom, DSSpacing.xxs)
             }
         }
+    }
+
+    private func schedulePicker(_ title: String, components: DatePickerComponents) -> some View {
+        DatePicker(title, selection: $date, in: Date.now..., displayedComponents: components)
+            .labelsHidden()
+            .datePickerStyle(.compact)
+            .environment(\.locale, ChinaDisplayTime.locale)
+            .tint(DSColor.accent)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 
     // MARK: - Climate Card
@@ -605,18 +626,15 @@ struct EngineReservationView: View {
     private var climateCard: some View {
         DSCardSection(title: "空调设定") {
             VStack(alignment: .leading, spacing: 0) {
-                if isSynced && supportsTemperature {
+                if (simulated || isSynced) && supportsTemperature {
                     Menu {
-                        ForEach(KiaClimateScene.allCases, id: \.self) { scene in
-                            Button { applyScene(scene.options(rearHeating: supportsHeating)) } label: {
-                                Label(scene.rawValue, systemImage: scene.symbol)
+                        // Home visibility and layout do not limit reservation choices.
+                        ForEach(ClimateSceneChoice.resolve(vehicle: vehicle, presets: vehicle.safeClimatePresets,
+                                                           rearHeating: supportsHeating)) { item in
+                            Button { applyScene(item.launch.options) } label: {
+                                Label(item.title, systemImage: item.icon)
                             }
-                        }
-                        ForEach(vehicle.safeClimatePresets.sorted { $0.sortOrder < $1.sortOrder }, id: \.id) { preset in
-                            Button { applyScene(preset.climateOptions) } label: {
-                                Label(preset.name, systemImage: preset.iconName)
-                            }
-                            .disabled(![5, 10].contains(preset.climateOptions.duration))
+                            .disabled(![5, 10].contains(item.launch.options.duration))
                         }
                     } label: {
                         Label("从场景填入空调与时长", systemImage: "slider.horizontal.3")
@@ -625,29 +643,13 @@ struct EngineReservationView: View {
                     .padding(.bottom, DSSpacing.sm)
                     .disabled(isBusy)
                 }
-                VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                    HStack(spacing: DSSpacing.md) {
-                        Image(systemName: "fan")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(climate == .off ? DSColor.textSecondary : DSColor.accent)
-                            .frame(width: 26, height: 26)
-                        Text("空调模式")
-                            .dsText(DSTypography.rowLabel)
-                        Spacer()
-                        Text(climateTitle(climate))
-                            .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                    }
-
-                    HStack(spacing: DSSpacing.xs) {
-                        ForEach(KiaEngineReservation.Climate.allCases, id: \.self) { mode in
-                            selectableChip(
-                                title: climateShortTitle(mode),
-                                isSelected: climate == mode
-                            ) {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    climate = mode
-                                }
-                            }
+                Label("空调模式", systemImage: "fan")
+                    .dsText(DSTypography.rowLabel)
+                    .padding(.bottom, DSSpacing.sm)
+                ClimateChoiceLayout {
+                    ForEach(KiaEngineReservation.Climate.allCases, id: \.self) { mode in
+                        ClimateChoiceButton(title: climateShortTitle(mode), isSelected: climate == mode) {
+                            climate = mode
                         }
                     }
                 }
@@ -741,12 +743,40 @@ struct EngineReservationView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
     }
 
+    private var currentPlan: String {
+        guard let scheduled = existing?.prctIgniTime.date else { return "当前预约时间未知" }
+        return "当前预约 · 北京时间 " + ChinaDisplayTime.record(scheduled)
+    }
+
+    private var draftSummary: String {
+        var fields = ["北京时间 " + ChinaDisplayTime.record(date), "\(duration) 分钟"]
+        if climate == .on && supportsTemperature {
+            switch temperature {
+            case .low: fields.append("最低温度")
+            case .high: fields.append("最高温度")
+            case .celsius: fields.append("空调 " + temperature.displayText)
+            }
+            if defrost { fields.append("前挡除霜") }
+        } else {
+            fields.append(climateTitle(climate))
+        }
+        if climate == .on && supportsHeating && heating { fields.append(heatingLabel) }
+        return fields.joined(separator: " · ")
+    }
+
     // MARK: - Action Section
 
     private var actionSection: some View {
         TimelineView(.everyMinute) { context in
             let canSubmit = canSubmitDraft(asOf: context.date)
             VStack(spacing: DSSpacing.sm) {
+                Text("计划预览 · " + draftSummary)
+                    .dsText(DSTypography.caption, color: DSColor.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("请确保预约启动时车辆停在室外通风处，车内无人及宠物。")
+                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                    .multilineTextAlignment(.center)
                 DSPrimaryButton(
                     existing == nil ? "设置预约" : "保存更改",
                     systemImage: "checkmark",
@@ -780,7 +810,7 @@ struct EngineReservationView: View {
                                     .font(.system(size: 14, weight: .semibold))
                             }
                             Text(busyAction == .canceling ? "正在取消预约…" : "取消当前预约")
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(DSColor.danger)
                         .frame(maxWidth: .infinity, minHeight: 48)
@@ -820,18 +850,6 @@ struct EngineReservationView: View {
     }
 
     // MARK: - Shared UI Helpers
-
-    private func selectableChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 14, weight: isSelected ? .semibold : .medium, design: .rounded))
-                .foregroundStyle(isSelected ? DSColor.accent : DSColor.textSecondary)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .glassEffect(.regular.tint(isSelected ? DSColor.accentSoft : nil).interactive(), in: .rect(cornerRadius: DSRadius.button))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
 
     private var hairline: some View {
         Rectangle()

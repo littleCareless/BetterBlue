@@ -38,14 +38,25 @@ struct KiaSplashView: View {
                 Text("KIA").font(.system(size: 44, weight: .bold)).tracking(12).foregroundStyle(.white)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .opacity(isFadingOut ? 0 : 1)
         .contentShape(Rectangle())
         .onTapGesture { finishNow() }
         .task(id: reduceMotion) {
-            let duration = reduceMotion ? 0.6 : (Self.source?.duration ?? 1.05) + 0.15
+            // Static fallbacks have no animation to wait for.
+            let duration: TimeInterval
+            if !reduceMotion, let animation = Self.source, SplashLayers.atlasURL != nil {
+                duration = animation.duration + 0.15
+            } else {
+                duration = 0.6
+            }
             do { try await Task.sleep(for: .seconds(duration)) } catch { return }
             finishNow()
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { finishNow() }
         .accessibilityLabel("起亚开场动画")
         .accessibilityHint("轻点跳过")
     }
@@ -53,7 +64,7 @@ struct KiaSplashView: View {
     private func finishNow() {
         guard !didFinish else { return }
         didFinish = true
-        withAnimation(.easeOut(duration: 0.28), completionCriteria: .removed) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24), completionCriteria: .removed) {
             isFadingOut = true
         } completion: {
             #if DEBUG

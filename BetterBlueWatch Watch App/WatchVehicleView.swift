@@ -11,10 +11,98 @@ import SwiftUI
 
 struct WatchVehicleView: View {
     let vehicle: BBVehicle
+    @Query private var allVehicles: [BBVehicle]
+
+    private var currentVehicle: BBVehicle? {
+        guard vehicle.isLive, !vehicle.isHidden, let account = vehicle.account,
+              !account.isDeleted, account.modelContext === vehicle.modelContext,
+              account.id == vehicle.accountId else { return nil }
+        return allVehicles.first {
+            $0.isLive && $0.id == vehicle.id && $0.accountId == vehicle.accountId
+                && $0.account === account && $0 === vehicle
+        }
+    }
+
+    var body: some View {
+        if let currentVehicle, let account = currentVehicle.account {
+            let identity = WatchVehicleIdentity(currentVehicle, account)
+            WatchVehiclePage(currentVehicle: currentVehicle, account: account, identity: identity)
+                .id(identity)
+        } else {
+            Text("车辆或账号不可用，请重新选择车辆。")
+        }
+    }
+}
+
+/// In-memory only. SwiftData can change the same model instance while a
+/// confirmation is open or a request is suspended.
+private struct WatchVehicleIdentity: Hashable {
+    let vehicleId: UUID
+    let accountId: UUID
+    let manualRefresh: Bool
+    private let vin: String
+    private let registration: String
+    private let login: String
+    private let simulated: Bool
+    private let vehicleRow: ObjectIdentifier
+    private let accountRow: ObjectIdentifier
+
+    @MainActor
+    init(_ vehicle: BBVehicle, _ account: BBAccount) {
+        vehicleId = vehicle.id
+        accountId = account.id
+        vehicleRow = ObjectIdentifier(vehicle)
+        accountRow = ObjectIdentifier(account)
+        vin = vehicle.vin
+        registration = vehicle.regId
+        simulated = account.isSimulatedAccount
+        manualRefresh = account.requiresChinaManualRefresh
+        // The old Web login is repaired in place on the first explicit read.
+        login = manualRefresh
+            ? BBAccount.loginKey(brand: .kia, region: .china, username: account.username)
+            : account.loginKey
+    }
+}
+
+/// All carousel pages share one journal. A second page must see an in-flight
+/// command or receipt check even when the original page has disappeared.
+@MainActor @Observable
+private final class WatchJournalSession {
+    enum Activity { case sending, querying }
+    static let shared = WatchJournalSession()
+    let store = WatchCommandJournalStore.defaultStore()
+    var activity: Activity?
+    private(set) var pending: WatchCommandRecord?
+    private(set) var problem: String?
+
+    var blocksCommands: Bool { pending != nil || problem != nil || activity != nil }
+
+    func requirePending(_ expected: WatchCommandRecord) throws {
+        guard pending == expected, try store.pendingRecord() == expected else { throw CancellationError() }
+    }
+
+    func reload(prune: Bool = false) {
+        do {
+            if prune { try store.prune() }
+            pending = try store.pendingRecord()
+            problem = nil
+        } catch {
+            pending = nil
+            problem = error.localizedDescription
+        }
+    }
+}
+
+private struct WatchVehiclePage: View {
+    let currentVehicle: BBVehicle
+    let account: BBAccount
+    let identity: WatchVehicleIdentity
     @Environment(\.scenePhase) private var scenePhase
     @State private var appSettings = AppSettings.shared
+    @State private var isVisible = false
     @State private var isRefreshing = false
-    @State private var lastRefreshDate: Date?
+    @State private var refreshNote: String?
+    @State private var resultNote: String?
     @State private var showingSettings = false
     /// Single error-sheet anchor for the whole vehicle page. Both
     /// refresh failures (here) and action failures (forwarded from
@@ -22,31 +110,94 @@ struct WatchVehicleView: View {
     /// currently nil — so a new failure can never replace a sheet that
     /// is already presenting.
     @State private var lastError: WatchActionError?
-    /// Write-ahead command journal (Z2): a pending record blocks new
-    /// commands until its original receipt is resolved, so killing
-    /// the Watch app mid-command cannot duplicate the action.
-    private static let journal = WatchCommandJournalStore.defaultStore()
-    @State private var journalPending: WatchCommandRecord?
-    @State private var journalActiveId: UUID?
-    @State private var journalBlockedMessage: String?
+    private let journal = WatchJournalSession.shared
     @State private var journalQueryMessage: String?
-    @State private var showingJournalClear = false
-    @Query private var allVehicles: [BBVehicle]
+    @State private var clearCandidate: WatchCommandRecord?
     @Environment(\.modelContext) private var modelContext
 
-    // Get the latest background info for this vehicle from the query
-    private var currentVehicle: BBVehicle {
-        allVehicles.first(where: { $0.vin == vehicle.vin }) ?? vehicle
+    private var isCurrent: Bool {
+        currentVehicle.isLive && !currentVehicle.isHidden && currentVehicle.modelContext === modelContext
+            && !account.isDeleted && account.modelContext === modelContext
+            && currentVehicle.account === account && currentVehicle.accountId == account.id
+            && WatchVehicleIdentity(currentVehicle, account) == identity
     }
 
-    private var rangeText: String {
-        if let gasRange = currentVehicle.gasRange {
-            let range = gasRange.range.length > 0 ?
-                gasRange.range.units.format(gasRange.range.length, to: appSettings.preferredDistanceUnit) :
-                "--"
-            return "\(Int(gasRange.percentage))% • \(range)"
+    private func checkTarget() throws {
+        try Task.checkCancellation()
+        guard isVisible, isCurrent else { throw CancellationError() }
+    }
+
+    private var readings: WatchReadings {
+        WatchReadings(currentVehicle, unit: appSettings.preferredDistanceUnit)
+    }
+
+    private var latestLock: String {
+        switch currentVehicle.lockStatus {
+        case .locked: "已上锁"
+        case .unlocked: "未上锁"
+        default: "锁态未知"
         }
-        return "No data"
+    }
+
+    private var latestClimate: String {
+        currentVehicle.reportedAirOn.map { $0 ? "空调已开" : "空调已关" } ?? "空调未知"
+    }
+
+    private func vehicleHeader(at date: Date) -> some View {
+        let snapshot = readings
+        let warning = snapshot.presence(at: date).watchWarning
+        let fuel = snapshot.fuel.map { "\(Int($0.rounded()))%" } ?? "—"
+        let updated = snapshot.reportedAt.map { ChinaDisplayTime.compact($0, now: date) }
+        return Button {
+            Task { await refreshStatus() }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(currentVehicle.displayName).font(.headline)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    if isRefreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.body.weight(.medium))
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(snapshot.range ?? "续航未知")
+                        .font(.system(.title3, design: .rounded, weight: .semibold))
+                    Spacer(minLength: 0)
+                    Label(fuel, systemImage: "fuelpump.fill").font(.caption)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .monospacedDigit()
+                if let value = snapshot.fuel {
+                    ProgressView(value: value, total: 100)
+                        .progressViewStyle(.linear)
+                        .tint(warning != nil ? Color.secondary : (value <= 15 ? .orange : .green))
+                }
+                if let warning {
+                    Label(warning, systemImage: "clock.badge.exclamationmark")
+                        .font(.caption.weight(.semibold))
+                }
+                if let updated {
+                    Text("上报 " + updated).font(.caption2).foregroundStyle(.secondary)
+                }
+                if isRefreshing || refreshNote != nil {
+                    Text(isRefreshing ? "正在读取车况…" : refreshNote ?? "")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRefreshing)
+        .accessibilityLabel("\(currentVehicle.displayName)，刷新车况")
+        .accessibilityValue([warning, updated, "续航" + (snapshot.range ?? "未知"),
+                             "油量" + (snapshot.fuel == nil ? "未知" : fuel), isRefreshing ? "读取中" : refreshNote]
+            .compactMap { $0 }.joined(separator: "，"))
     }
 
     private var isLocked: Bool {
@@ -57,24 +208,19 @@ struct WatchVehicleView: View {
         currentVehicle.reportedAirOn == true
     }
 
-    // VehicleAction instances
-    //
-    // The status icon is anchored to the *current* vehicle state (not the
-    // action's destination), so the colors here pair with the action's
-    // `stateLabel` to match the iOS app's lock row:
-    //   • lockAction is shown when the car is currently UNLOCKED → use unlockColor
-    //   • unlockAction is shown when the car is currently LOCKED → use lockColor
+    // The primary icon and verb name the request. The second line is the
+    // last report, never an optimistic result of tapping the button.
     private var lockAction: MainVehicleAction {
         MainVehicleAction(
             action: { statusUpdater in
                 try await performLockAction(shouldLock: true, statusUpdater: statusUpdater)
             },
-            icon: Image(systemName: currentVehicle.lockStatus == .unlocked ? "lock.open.fill" : "questionmark.circle"),
-            label: "Lock",
-            inProgressLabel: "Locking",
-            completedText: "Locked",
-            color: currentVehicle.lockStatus == .unlocked ? currentVehicle.unlockColor : .secondary,
-            stateLabel: currentVehicle.lockStatus == .unlocked ? "未上锁" : "锁态未知"
+            icon: Image(systemName: "lock.fill"),
+            label: "上锁",
+            inProgressLabel: "上锁处理中",
+            completedText: "上锁",
+            color: .primary,
+            stateLabel: latestLock
         )
     }
 
@@ -83,12 +229,12 @@ struct WatchVehicleView: View {
             action: { statusUpdater in
                 try await performLockAction(shouldLock: false, statusUpdater: statusUpdater)
             },
-            icon: Image(systemName: "lock.fill"),
-            label: "Unlock",
-            inProgressLabel: "Unlocking",
-            completedText: "Unlocked",
-            color: currentVehicle.lockColor,
-            stateLabel: "Locked"
+            icon: Image(systemName: "lock.open.fill"),
+            label: "解锁",
+            inProgressLabel: "解锁处理中",
+            completedText: "解锁",
+            color: .primary,
+            stateLabel: latestLock
         )
     }
 
@@ -97,12 +243,12 @@ struct WatchVehicleView: View {
             action: { statusUpdater in
                 try await performClimateAction(shouldStart: true, statusUpdater: statusUpdater)
             },
-            icon: Image(systemName: "fan.slash"),
-            label: "Start Climate",
-            inProgressLabel: "Starting",
-            completedText: "Started",
-            color: .secondary,
-            stateLabel: currentVehicle.reportedAirOn == nil ? "空调未知" : "空调已关"
+            icon: Image(systemName: "engine.combustion"),
+            label: "远程启动",
+            inProgressLabel: "远程启动处理中",
+            completedText: "远程启动",
+            color: .primary,
+            stateLabel: latestClimate
         )
     }
 
@@ -111,88 +257,61 @@ struct WatchVehicleView: View {
             action: { statusUpdater in
                 try await performClimateAction(shouldStart: false, statusUpdater: statusUpdater)
             },
-            icon: Image(systemName: "fan"),
-            label: "Stop Climate",
-            inProgressLabel: "Stopping",
-            completedText: "Stopped",
-            color: currentVehicle.startClimateColor,
-            stateLabel: "Climate Running",
-            shouldRotate: true
+            icon: Image(systemName: "poweroff"),
+            label: "停止远程启动",
+            inProgressLabel: "停止远程启动处理中",
+            completedText: "停止远程启动",
+            color: .primary,
+            stateLabel: latestClimate
         )
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
-                // Header doubles as the refresh affordance: a tap on the
-                // title triggers a status refresh. While the refresh is
-                // in-flight the "last updated" line swaps for an inline
-                // ProgressView so the user sees something is happening
-                // without having to look elsewhere on the screen.
-                Button {
-                    Task { await refreshStatus() }
-                } label: {
-                    VStack(spacing: 4) {
-                        HStack {
-                            Text(currentVehicle.displayName)
-                                .font(.headline)
-                                .fontWeight(.bold)
-                                .multilineTextAlignment(.center)
-                                .foregroundColor(.primary)
-                            Spacer()
-                        }
-                        HStack {
-                            Image(systemName: "fuelpump.fill")
-                                .foregroundColor(.orange)
-                                .font(.caption)
-
-                            Text(rangeText)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                        }
-                        HStack {
-                            if isRefreshing {
-                                ProgressView()
-                                    .scaleEffect(0.6)
-                                Text("Refreshing…")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            } else if let lastUpdated = currentVehicle.lastUpdated {
-                                Text(formatUpdateTime(lastUpdated))
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
+                TimelineView(.everyMinute) { context in
+                    vehicleHeader(at: context.date)
                 }
-                .buttonStyle(.plain)
-                .disabled(isRefreshing)
 
-                if let pending = journalPending {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("有未确认操作：\(pending.action)", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).fontWeight(.semibold).foregroundColor(.orange)
-                        Text(journalQueryMessage ?? "请查询原回执，勿重复发送。")
-                            .font(.caption2).foregroundColor(.secondary)
-                        HStack(spacing: 8) {
-                            Button("查询原回执") {
-                                Task { await queryJournalReceipt() }
-                            }
-                            .disabled(pending.receiptId == nil || journalActiveId == pending.id)
-                            Button("已核对车辆") {
-                                showingJournalClear = true
-                            }
-                            .disabled(journalActiveId == pending.id)
-                        }
+                if let resultNote, journal.pending == nil {
+                    Label(resultNote, systemImage: "doc.text")
                         .font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityElement(children: .combine)
+                }
+
+                if let pending = journal.pending {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(pending.receiptId == nil ? "结果未确认" : "等待车辆确认",
+                              systemImage: "clock")
+                            .font(.caption.weight(.semibold))
+                        if !canManage(pending) {
+                            Text("其他账号或车辆有未确认指令，请切回原账号和车辆核对。")
+                        } else {
+                            Text("\(pending.vehicleName) · \(pending.action)")
+                            Text("车架号尾号 \(pending.vinSuffix)").foregroundStyle(.secondary)
+                            if journal.activity == .sending {
+                                Text(pending.receiptId == nil ? "正在处理请求…" : "服务已受理，等待回执。")
+                            } else if journal.activity == .querying {
+                                Text("正在查询原回执…")
+                            } else {
+                                Text(journalQueryMessage ?? journalPrompt(for: pending))
+                                if receiptForQuery(pending) != nil {
+                                    Button("查询原回执") {
+                                        Task { await queryJournalReceipt(pending) }
+                                    }
+                                }
+                                Button("核对后清除记录") { clearCandidate = pending }
+                            }
+                        }
                     }
+                    .font(.caption)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(Color.orange.opacity(0.15))
-                    .cornerRadius(12)
-                } else if let journalBlockedMessage {
+                    .padding(8)
+                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                } else if let journalBlockedMessage = journal.problem {
                     Label(journalBlockedMessage, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundColor(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,10 +326,11 @@ struct WatchVehicleView: View {
                     WatchVehicleButton(
                         currentAction: isLocked ? unlockAction : lockAction,
                         allActions: [lockAction, unlockAction],
-                        menuLabel: "Door Actions",
-                        vehicle: vehicle,
+                        menuLabel: "车门锁",
+                        readings: readings,
                         sharedError: $lastError,
-                        commandsBlocked: journalPending != nil || journalBlockedMessage != nil,
+                        resultNote: $resultNote,
+                        commandsBlocked: journal.blocksCommands,
                         confirmationDetail: { confirmationDetail(for: $0) }
                     )
 
@@ -218,65 +338,65 @@ struct WatchVehicleView: View {
                     WatchVehicleButton(
                         currentAction: isClimateRunning ? stopClimateAction : startClimateAction,
                         allActions: [startClimateAction, stopClimateAction],
-                        menuLabel: "Climate Actions",
-                        vehicle: vehicle,
+                        menuLabel: "远程启动与停止",
+                        readings: readings,
                         sharedError: $lastError,
-                        commandsBlocked: journalPending != nil || journalBlockedMessage != nil,
+                        resultNote: $resultNote,
+                        commandsBlocked: journal.blocksCommands,
                         confirmationDetail: { confirmationDetail(for: $0) }
                     )
 
                 }
 
-                // Settings button at the very bottom of the scroll view —
-                // the title tap is the refresh affordance, so settings
-                // gets its own row that the user scrolls down to reach.
+                Text("长按按钮可选择其他操作")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 Button {
                     showingSettings = true
                 } label: {
-                    // Matches WatchVehicleButton's spacing/sizing so the
-                    // gear lines up with the action-button icons above.
-                    HStack(spacing: 8) {
-                        Image(systemName: "gear")
-                            .frame(width: 24, height: 24)
-                        Text("Settings")
-                            .fontWeight(.medium)
-                        Spacer(minLength: 0)
-                    }
-                    .padding()
-                    .background(Color.gray.opacity(0.2))
-                    .cornerRadius(12)
+                    Label("车辆设置", systemImage: "gearshape")
+                        .font(.caption)
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
+                .buttonStyle(.bordered)
             }
-            .padding()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 6)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase != .inactive { KiaVehicleHTTP.shared.setBackground(phase == .background) }
         }
-        .confirmationDialog("清除未确认记录？", isPresented: $showingJournalClear, titleVisibility: .visible) {
+        .confirmationDialog("清除未确认记录？", isPresented: Binding(
+            get: { clearCandidate != nil },
+            set: { if !$0 { clearCandidate = nil } }
+        ), titleVisibility: .visible, presenting: clearCandidate) { candidate in
             Button("已核对车辆状态，清除", role: .destructive) {
-                if let pending = journalPending {
-                    try? Self.journal.remove(id: pending.id)
-                    journalPending = nil
-                    journalQueryMessage = nil
-                }
+                clearJournal(candidate)
             }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("仅在你已确认车辆实际状态后清除。清除不会撤销已发送的指令。")
+        } message: { candidate in
+            Text("请核对「\(candidate.vehicleName)」尾号 \(candidate.vinSuffix) 的「\(candidate.action)」结果。清除记录不会撤销指令。")
+        }
+        .onChange(of: journal.pending?.id) { _, id in
+            if id != nil { resultNote = nil }
+            journalQueryMessage = nil
+            clearCandidate = nil
         }
         .onAppear {
-            loadJournal()
-            guard !currentVehicle.isChinaKia else { return }
+            isVisible = true
+            journal.reload(prune: true)
+            guard isCurrent, currentVehicle.account?.requiresChinaManualRefresh == false,
+                  account.regionEnum != .china else { return }
             // Auto-refresh if data is older than 5 minutes
             if let lastUpdated = currentVehicle.lastUpdated,
                lastUpdated < Date().addingTimeInterval(-300) {
                 Task {
-                    await refreshStatus()
+                    await refreshStatus(reason: .homePageVisible)
                 }
             }
         }
+        .onDisappear { isVisible = false }
         .sheet(isPresented: $showingSettings) {
             WatchVehicleSettingsView(vehicle: currentVehicle)
         }
@@ -289,176 +409,245 @@ struct WatchVehicleView: View {
                 lastError = nil
             }
         }
-        //        .navigationTitle(vehicle.displayName)
-    }
-
-    private func formatUpdateTime(_ date: Date) -> String {
-        ChinaDisplayTime.compact(date)
     }
 
     @MainActor
-    private func refreshStatus() async {
-        guard !isRefreshing else { return }
+    private func refreshStatus(reason: VehicleRefreshCoordinator.Reason? = nil) async {
+        // Only a direct tap may use the Watch's one-shot China snapshot.
+        guard isVisible, isCurrent, !isRefreshing,
+              reason == nil || (!account.requiresChinaManualRefresh && account.regionEnum != .china) else { return }
 
+        refreshNote = nil
+        let previousReport = readings.reportedAt
         isRefreshing = true
         defer { isRefreshing = false }
 
-        // First, force SwiftData to refetch data by accessing model properties
-        // This ensures we get the latest data including background colors from CloudKit sync
-        print("🔄 [WatchVehicle] Force refreshing SwiftData for all vehicles")
-        for vehicle in allVehicles {
-            _ = vehicle.watchBackgroundColorName
-            _ = vehicle.watchBackgroundGradient
-        }
-
         do {
-            guard let account = currentVehicle.account else {
-                throw APIError(message: "Account not found for vehicle")
-            }
-
+            try checkTarget()
             let status = try await account.fetchVehicleStatus(
                 for: currentVehicle,
                 modelContext: modelContext,
-                cached: currentVehicle.isChinaKia, bypassLocalCache: true, singleAttempt: currentVehicle.isChinaKia
+                cached: identity.manualRefresh, bypassLocalCache: true,
+                singleAttempt: identity.manualRefresh, reason: reason
             )
+            try checkTarget()
             currentVehicle.applyFetchedStatus(status)
-            lastRefreshDate = Date()
+            if let report = readings.reportedAt {
+                refreshNote = report == previousReport ? "暂无新上报" : "已读取车况"
+            } else {
+                refreshNote = "未获取到上报时间"
+            }
             // Push the fresh battery/range to the watch-face complication.
             // Saves first — the complication reads the store from disk.
             WatchComplicationReloader.saveAndReload(modelContext)
 
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent, isVisible else { return }
             BBLogger.warning(.app, "WatchVehicle: failed to refresh status: \(error)")
             // Don't stomp on an already-visible error sheet — the user
             // is still reading the previous failure.
             if lastError == nil {
-                lastError = WatchActionError(action: "Refresh", error: error)
+                lastError = WatchActionError(action: "刷新车况", error: error)
             }
         }
     }
 
     private func confirmationDetail(for action: MainVehicleAction) -> String {
-        let title: String
-        switch action.label {
-        case "Lock": title = "锁车"
-        case "Unlock": title = "解锁车门"
-        case "Start Climate": title = "远程启动（当前智能场景/默认设置）"
-        case "Stop Climate": title = "停止远程启动"
-        default: title = action.label
+        var detail = "\(currentVehicle.displayName)（车架号尾号 \(currentVehicle.vin.suffix(6))）\n\(action.label)"
+        if let warning = readings.presence(at: .now).watchWarning {
+            detail += "\n\(warning)，请先核对实际车况。"
         }
-        var detail = "\(currentVehicle.displayName)（VIN …\(String(currentVehicle.vin.suffix(6)))）\n\(title)"
-        if action.label == "Start Climate" {
-            detail += "\n将远程启动发动机，请确认车辆在室外通风处，车内无人及宠物。"
+        if action.label == startClimateAction.label {
+            detail += "\n将按当前场景或默认设置远程启动发动机。请确认车辆在室外通风处，车内无人及宠物。"
         }
         return detail
     }
 
-    @MainActor
-    private func loadJournal() {
+    private func canManage(_ pending: WatchCommandRecord) -> Bool {
+        guard isCurrent, pending.canClear(accountId: identity.accountId, vehicleId: identity.vehicleId)
+        else { return false }
+        guard pending.hasOwner else { return true }
+        return pending.vinSuffix == String(currentVehicle.vin.suffix(6))
+            && (pending.receiptId == nil || !account.isSimulatedAccount)
+    }
+
+    private func receiptForQuery(_ pending: WatchCommandRecord) -> String? {
+        // The account service resolves a VIN within its own vehicle list.
+        // Reject ambiguous rows even when the selected local UUIDs match.
+        guard canManage(pending), !account.isSimulatedAccount, !currentVehicle.regId.isEmpty,
+              !account.safeVehicles.contains(where: {
+                  $0 !== currentVehicle && $0.isLive && $0.vin == currentVehicle.vin
+              }) else { return nil }
+        return pending.receiptForQuery(accountId: identity.accountId, vehicleId: identity.vehicleId,
+                                       canUseChinaServices: account.canUseChinaServices)
+    }
+
+    private func journalPrompt(for pending: WatchCommandRecord) -> String {
+        if !pending.hasOwner {
+            return "旧记录缺少账号或车辆信息，无法查询。请核对原车状态后手动清除，勿重复发送。"
+        }
+        if pending.receiptId == nil {
+            return "缺少回执，请核对车辆，勿重复发送。"
+        }
+        if receiptForQuery(pending) == nil {
+            return "当前账号或车辆无法查询此回执，请核对原车状态。"
+        }
+        return "请查询原回执，勿重复发送。"
+    }
+
+    private func clearJournal(_ candidate: WatchCommandRecord) {
+        guard isVisible, canManage(candidate), journal.activity == nil, journal.pending == candidate else { return }
+        defer { journal.reload() }
         do {
-            try Self.journal.prune()
-            journalPending = try Self.journal.pendingRecord()
-            journalBlockedMessage = nil
+            let cleared = try journal.store.clearPending(
+                candidate, accountId: identity.accountId, vehicleId: identity.vehicleId
+            )
+            journalQueryMessage = cleared ? nil : "记录已变化，请重新核对。"
+            if cleared { resultNote = nil }
         } catch {
-            // Fail closed: a corrupted journal must not silently
-            // forget a command that may already have reached the car.
-            journalPending = nil
-            journalBlockedMessage = error.localizedDescription
+            journalQueryMessage = "未能清除记录，请稍后重试。"
         }
     }
 
-    @MainActor
-    private func queryJournalReceipt() async {
-        guard let pending = journalPending, let receipt = pending.receiptId,
-              let account = currentVehicle.account else { return }
+    /// One explicit read after an interrupted command. Do not join or restart
+    /// the original command's bounded wait.
+    private func queryJournalReceipt(_ pending: WatchCommandRecord) async {
+        guard isVisible, journal.activity == nil, journal.pending == pending,
+              receiptForQuery(pending) != nil else { return }
+        journal.activity = .querying
+        defer {
+            journal.activity = nil
+            journal.reload()
+        }
         do {
-            let status = try await account.pollChinaCommandReceipt(
-                receipt, vehicle: currentVehicle, modelContext: modelContext
-            )
+            let status = try await readReceipt(pending)
             switch status {
-            case .success:
-                try Self.journal.finish(id: pending.id, state: .succeeded)
-                journalQueryMessage = nil
-            case .fail:
-                try Self.journal.finish(id: pending.id, state: .failed)
+            case .success, .fail:
+                try journal.store.finish(id: pending.id, state: status == .success ? .succeeded : .failed)
+                let outcome = status == .success ? "回执已确认" : "回执显示失败"
+                resultNote = "\(pending.vehicleName) · \(pending.action)\(outcome)"
                 journalQueryMessage = nil
             case .pending, .timeout:
                 journalQueryMessage = "车辆尚未回报结果，请稍后再查询原回执。"
             }
-            journalPending = try Self.journal.pendingRecord()
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent, isVisible else { return }
             journalQueryMessage = "查询失败：\(error.localizedDescription)"
         }
     }
 
-    /// Write-ahead wrapper: persist the pending record before the
-    /// command is sent, attach the server receipt when it arrives,
-    /// and record the terminal outcome. A cancellation before any
-    /// receipt (e.g. auth dismissed) removes the record because the
-    /// command provably never left; anything else stays journaled.
-    @MainActor
-    private func runJournaled(
-        title: String,
-        operation: @MainActor (@escaping @MainActor (String) -> Void) async throws -> Void
-    ) async throws {
-        let record = WatchCommandRecord(
-            action: title,
-            vehicleName: currentVehicle.displayName,
-            vinSuffix: currentVehicle.vin
+    /// The manual read and the original wait must enforce the same ownership
+    /// checks on both sides of the network suspension.
+    private func readReceipt(_ pending: WatchCommandRecord) async throws -> KiaChinaAPIClient.ActionStatus {
+        try checkTarget()
+        try journal.requirePending(pending)
+        guard let receipt = receiptForQuery(pending) else { throw CancellationError() }
+        let status = try await account.pollChinaCommandReceipt(
+            receipt, vehicle: currentVehicle, modelContext: modelContext
         )
-        let begun = try Self.journal.begin(record)
-        journalPending = begun
-        journalActiveId = begun.id
-        journalQueryMessage = nil
-        defer { journalActiveId = nil }
-        var receipt = ""
-        do {
-            try await operation { id in
-                receipt = id
-                try? Self.journal.attachReceipt(id: begun.id, receiptId: id)
-                journalPending = (try? Self.journal.pendingRecord()) ?? begun
-            }
-            try? Self.journal.finish(id: begun.id, state: .succeeded)
-            journalPending = (try? Self.journal.pendingRecord()) ?? nil
-        } catch {
-            if receipt.isEmpty, error is CancellationError {
-                try? Self.journal.remove(id: begun.id)
-                journalPending = (try? Self.journal.pendingRecord()) ?? nil
-                throw error
-            }
-            let timedOut = (error as? APIError)?.errorType == .statusVerificationTimeout
-            try? Self.journal.finish(id: begun.id, state: timedOut ? .timedOut : .failed)
-            journalPending = (try? Self.journal.pendingRecord()) ?? nil
-            throw error
-        }
+        try checkTarget()
+        try journal.requirePending(pending)
+        guard receiptForQuery(pending) == receipt else { throw CancellationError() }
+        return status
     }
 
-    /// Poll the original China receipt until it resolves. Read-only:
-    /// never re-sends the command.
-    @MainActor
+    /// Persist before submission. An interrupted send, missing receipt, or
+    /// inconclusive check after submission must leave the original record open.
+    private func runJournaled(
+        title: String,
+        statusUpdater: @escaping @Sendable (String) -> Void,
+        condition: @escaping @Sendable (VehicleStatus) -> Bool,
+        operation: @MainActor (
+            @escaping @MainActor () throws -> Void,
+            @escaping @MainActor (String) -> Void
+        ) async throws -> Void
+    ) async throws {
+        try checkTarget()
+        guard !journal.blocksCommands else { throw CancellationError() }
+        journal.activity = .sending
+        defer {
+            journal.activity = nil
+            journal.reload()
+        }
+        let begun = try journal.store.begin(WatchCommandRecord(
+            action: title, vehicleName: currentVehicle.displayName, vinSuffix: currentVehicle.vin,
+            accountId: identity.accountId, vehicleId: identity.vehicleId
+        ))
+        journal.reload()
+        journalQueryMessage = nil
+        var passedPreflight = false
+        var receiptError: Error?
+        do {
+            try await operation({
+                // BBAccount checks this again after authentication and before
+                // each actual submission, including its own session recovery.
+                try checkTarget()
+                guard !identity.manualRefresh || account.canUseChinaServices || account.isSimulatedAccount
+                else { throw CancellationError() }
+                try journal.requirePending(begun)
+                passedPreflight = true
+            }, { receipt in
+                do {
+                    // Preserve an already-issued receipt on the original record
+                    // even if the page disappeared during submission.
+                    guard isCurrent else { throw CancellationError() }
+                    try journal.requirePending(begun)
+                    try journal.store.attachReceipt(id: begun.id, receiptId: receipt)
+                    journal.reload()
+                } catch {
+                    receiptError = error
+                }
+            })
+        } catch {
+            // No submission was possible before the first preflight returned.
+            // Once it returned, even cancellation without a receipt is ambiguous.
+            if !passedPreflight, isCurrent {
+                try journal.requirePending(begun)
+                try journal.store.finish(id: begun.id, state: .failed)
+            }
+            throw error
+        }
+        try checkTarget()
+        if let receiptError { throw receiptError }
+        guard let pending = journal.pending, pending.id == begun.id else { throw CancellationError() }
+        if identity.manualRefresh {
+            try await waitChinaReceipt(pending, statusUpdater: statusUpdater)
+        } else {
+            try await currentVehicle.waitForStatusChange(
+                modelContext: modelContext, condition: condition, statusMessageUpdater: statusUpdater
+            )
+            try checkTarget()
+            WatchComplicationReloader.saveAndReload(modelContext)
+        }
+        try checkTarget()
+        try journal.requirePending(pending)
+        try journal.store.finish(id: pending.id, state: .succeeded)
+    }
+
+    /// Keep the original bounded receipt cadence. No vehicle status read here.
     private func waitChinaReceipt(
-        _ receipt: String,
-        account: BBAccount,
+        _ pending: WatchCommandRecord,
         statusUpdater: @escaping @Sendable (String) -> Void
     ) async throws {
         statusUpdater(account.chinaTransmissionMessage)
-        guard !receipt.isEmpty else {
-            // Accepted without a receipt id: execution is unknown,
-            // so the journal must not record success.
+        guard receiptForQuery(pending) != nil else {
             throw APIError(
-                message: "命令已受理但缺少指令编号，请核对车辆状态。",
+                message: "命令已受理但无法查询回执，请核对车辆状态。",
                 errorType: .statusVerificationTimeout
             )
         }
         for _ in 0..<9 {
             try await Task.sleep(for: .seconds(5))
-            try Task.checkCancellation()
-            let status = try await account.pollChinaCommandReceipt(
-                receipt, vehicle: currentVehicle, modelContext: modelContext
-            )
+            let status = try await readReceipt(pending)
             switch status {
             case .success: return
-            case .fail: throw APIError(message: "车辆执行失败，请核对车辆状态。")
+            case .fail:
+                try journal.store.finish(id: pending.id, state: .failed)
+                throw APIError(message: "车辆执行失败，请核对车辆状态。")
             case .pending, .timeout: continue
             }
         }
@@ -469,63 +658,33 @@ struct WatchVehicleView: View {
     }
 
     private func performLockAction(shouldLock: Bool, statusUpdater: @escaping @Sendable (String) -> Void) async throws {
-        guard let account = currentVehicle.account else {
-            throw APIError(message: "Account not found for vehicle")
-        }
-        try await runJournaled(title: shouldLock ? "锁车" : "解锁车门") { onReceipt in
-            var receipt = ""
-            let capture: @MainActor (String) -> Void = { id in
-                receipt = id
-                onReceipt(id)
-            }
-            if shouldLock {
-                try await account.lockVehicle(currentVehicle, modelContext: modelContext, onReceipt: capture)
-            } else {
-                try await account.unlockVehicle(currentVehicle, modelContext: modelContext, onReceipt: capture)
-            }
-            if currentVehicle.isChinaKia {
-                try await waitChinaReceipt(receipt, account: account, statusUpdater: statusUpdater)
-                return
-            }
-            let targetLockStatus: VehicleStatus.LockStatus = shouldLock ? .locked : .unlocked
-            try await currentVehicle.waitForStatusChange(
-                modelContext: modelContext,
-                condition: { status in
-                    status.lockStatus == targetLockStatus
-                },
-                statusMessageUpdater: statusUpdater,
+        let target: VehicleStatus.LockStatus = shouldLock ? .locked : .unlocked
+        try await runJournaled(
+            title: shouldLock ? "锁车" : "解锁车门", statusUpdater: statusUpdater,
+            condition: { $0.lockStatus == target }
+        ) { preflight, onReceipt in
+            try await account.sendCommand(
+                for: currentVehicle, command: shouldLock ? .lock : .unlock, modelContext: modelContext,
+                preflight: preflight, onReceipt: onReceipt
             )
-            WatchComplicationReloader.saveAndReload(modelContext)
         }
     }
 
     private func performClimateAction(shouldStart: Bool, statusUpdater: @escaping @Sendable (String) -> Void) async throws {
-        guard let account = currentVehicle.account else {
-            throw APIError(message: "Account not found for vehicle")
-        }
-        try await runJournaled(title: shouldStart ? "远程启动" : "停止远程启动") { onReceipt in
-            var receipt = ""
-            let capture: @MainActor (String) -> Void = { id in
-                receipt = id
-                onReceipt(id)
-            }
+        try await runJournaled(
+            title: shouldStart ? "远程启动" : "停止远程启动", statusUpdater: statusUpdater,
+            condition: { $0.climateStatus.airControlOn == shouldStart }
+        ) { preflight, onReceipt in
             if shouldStart {
-                try await account.startClimate(currentVehicle, modelContext: modelContext, onReceipt: capture)
+                try await account.startClimate(
+                    currentVehicle, modelContext: modelContext, preflight: preflight, onReceipt: onReceipt
+                )
             } else {
-                try await account.stopClimate(currentVehicle, modelContext: modelContext, onReceipt: capture)
+                try await account.sendCommand(
+                    for: currentVehicle, command: .stopClimate, modelContext: modelContext,
+                    preflight: preflight, onReceipt: onReceipt
+                )
             }
-            if currentVehicle.isChinaKia {
-                try await waitChinaReceipt(receipt, account: account, statusUpdater: statusUpdater)
-                return
-            }
-            try await currentVehicle.waitForStatusChange(
-                modelContext: modelContext,
-                condition: { status in
-                    status.climateStatus.airControlOn == shouldStart
-                },
-                statusMessageUpdater: statusUpdater,
-            )
-            WatchComplicationReloader.saveAndReload(modelContext)
         }
     }
 
@@ -536,11 +695,12 @@ struct WatchVehicleButton: View {
     let currentAction: MainVehicleAction
     let allActions: [MainVehicleAction]
     let menuLabel: String
-    let vehicle: BBVehicle
+    let readings: WatchReadings
     /// Page-level error slot owned by `WatchVehicleView`. We only ever
     /// write to it when it's currently nil, so an existing sheet never
     /// gets blown away by a new failure.
     @Binding var sharedError: WatchActionError?
+    @Binding var resultNote: String?
     /// A journaled command is unresolved (or the journal is
     /// corrupted): new commands are refused until it resolves.
     let commandsBlocked: Bool
@@ -552,72 +712,46 @@ struct WatchVehicleButton: View {
     @State private var confirmingAction: MainVehicleAction?
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Anchor the icon's layout box with a fixed-size Color.clear
-            // and render the (possibly animating) icon as an overlay.
-            // - Explicit `.font(.body)` keeps the symbol's intrinsic
-            //   size stable so spin/pulse can't grow it past the box.
-            // - `.geometryGroup()` (watchOS 10+) isolates this subtree's
-            //   layout from parent transaction propagation, which is
-            //   what was making the entire row bob with the animation.
-            Color.clear
-                .frame(width: 24, height: 24)
-                .overlay {
-                    if inProgressAction != nil {
-                        ProgressView()
-                            .scaleEffect(0.8)
-                    } else {
-                        currentAction.icon
-                            .font(.body)
-                            .foregroundColor(currentAction.color)
-                            .spin(currentAction.shouldRotate)
-                            .pulse(currentAction.shouldPulse)
-                    }
-                }
-                .geometryGroup()
-
-            Text(inProgressAction?.inProgressLabel ?? currentAction.stateLabel)
-                .fontWeight(.medium)
-                .lineLimit(1)
-                // Watch screens are narrow; let labels like "Climate
-                // Running" or "Unlocking" shrink instead of truncating.
-                .minimumScaleFactor(0.7)
-            Spacer(minLength: 0)
-            if inProgressAction != nil {
-                ZStack {
-                    Circle()
-                        .fill(Color.red.opacity(0.2))
-                        .frame(width: 24, height: 24)
-
-                    Image(systemName: "eye.slash.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.red)
+        HStack(spacing: 7) {
+            Group {
+                if inProgressAction != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    currentAction.icon.font(.body)
                 }
             }
-        }
-        .padding()
-        .background(Color.gray.opacity(0.2))
-        .cornerRadius(12)
-        .opacity(commandsBlocked && inProgressAction == nil ? 0.5 : 1)
-        .simultaneousGesture(
-            TapGesture()
-                .onEnded { _ in
-                    if inProgressAction != nil {
-                        // Stop waiting only: the command may already
-                        // have reached the vehicle, so the task (and
-                        // its journal updates) keeps running detached.
-                        inProgressAction = nil
-                    } else if !commandsBlocked {
-                        confirmingAction = currentAction
+            .frame(width: 22, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(inProgressAction?.inProgressLabel ?? currentAction.label)
+                    .font(.body.weight(.medium))
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                if inProgressAction != nil {
+                    Text("轻点隐藏进度").font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    TimelineView(.everyMinute) { context in
+                        let warning = readings.presence(at: context.date).watchWarning
+                        Text(warning ?? "上报 · \(currentAction.stateLabel)")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                },
-        )
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.7)
-                .onEnded { _ in
-                    showingMenu = true
-                },
-        )
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: inProgressAction == nil ? "chevron.right" : "eye.slash")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.primary.opacity(0.095), in: RoundedRectangle(cornerRadius: 16))
+        .contentShape(Rectangle())
+        .opacity(commandsBlocked && inProgressAction == nil ? 0.55 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(inProgressAction != nil ? "隐藏进度，指令仍会继续" : "打开确认提示，长按可选择其他操作")
+        .accessibilityAction { tap() }
+        .accessibilityAction(named: Text("选择其他操作")) { showChoices() }
+        .simultaneousGesture(TapGesture().onEnded { tap() })
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.7).onEnded { _ in showChoices() })
         .confirmationDialog(menuLabel, isPresented: $showingMenu, titleVisibility: .visible) {
             ForEach(Array(allActions.enumerated()), id: \.offset) { _, action in
                 Button(action.label) {
@@ -637,7 +771,7 @@ struct WatchVehicleButton: View {
             ),
             titleVisibility: .visible
         ) {
-            Button("确认发送") {
+            Button("确认\(confirmingAction?.label ?? "发送")") {
                 if let action = confirmingAction {
                     confirmingAction = nil
                     performAction(action)
@@ -651,42 +785,43 @@ struct WatchVehicleButton: View {
         }
     }
 
-    private func performAction(_ action: MainVehicleAction) {
-        currentTask = Task {
-            await MainActor.run {
-                inProgressAction = action
-            }
+    private func tap() {
+        if inProgressAction != nil {
+            // Hide only the progress UI. The task and its journal keep running.
+            inProgressAction = nil
+        } else if currentTask == nil && !commandsBlocked && !showingMenu {
+            confirmingAction = currentAction
+        }
+    }
 
+    private func showChoices() {
+        guard !commandsBlocked, currentTask == nil, inProgressAction == nil else { return }
+        showingMenu = true
+    }
+
+    private func performAction(_ action: MainVehicleAction) {
+        guard currentTask == nil, !commandsBlocked else { return }
+        resultNote = nil
+        inProgressAction = action
+        currentTask = Task { @MainActor in
+            defer {
+                inProgressAction = nil
+                currentTask = nil
+            }
             do {
                 try await action.action { _ in }
-                await MainActor.run {
-                    inProgressAction = nil
-                }
+                resultNote = "\(action.label)已确认，车况以上报时间为准"
             } catch is CancellationError {
-                await MainActor.run { inProgressAction = nil }
+                return
             } catch {
                 BBLogger.warning(.app, "WatchVehicleButton: action failed: \(error)")
-                await MainActor.run {
-                    inProgressAction = nil
-                    // Verification timeout is NOT a failure — the command
-                    // was accepted; the backend just hasn't confirmed the
-                    // change yet (issue #83). No error sheet for it.
-                    if let apiError = error as? APIError,
-                       apiError.errorType == .statusVerificationTimeout {
-                        return
-                    }
-                    // Match the iOS catch site: prefer the action's
-                    // completedText (verb-noun like "Lock vehicle"),
-                    // fall back to the menu label. Only set if the
-                    // page-level slot is currently empty so we don't
-                    // displace an already-visible error sheet.
-                    if sharedError == nil {
-                        // Imperative `label` ("Lock", "Start Climate")
-                        // reads grammatically after "Failed to …" in
-                        // the sheet headline; `completedText` would
-                        // give "Failed to locked." which is wrong.
-                        sharedError = WatchActionError(action: action.label, error: error)
-                    }
+                if let apiError = error as? APIError,
+                   apiError.errorType == .statusVerificationTimeout {
+                    resultNote = "\(action.label)尚未确认，请核对车辆，勿重复发送"
+                    return
+                }
+                if sharedError == nil {
+                    sharedError = WatchActionError(action: action.label, error: error)
                 }
             }
         }
@@ -702,18 +837,23 @@ struct WatchVehicleButton: View {
     ])
     let modelConfiguration = ModelConfiguration(isStoredInMemoryOnly: true)
     let container = try! ModelContainer(for: schema, configurations: [modelConfiguration])
-
+    let sampleAccount = BBAccount(
+        username: "watch-preview", password: "", refreshToken: "", pin: "", brand: .fake, region: .china
+    )
     let sampleVehicle = BBVehicle(from: Vehicle(
         vin: "test",
         regId: "test",
-        model: "Ioniq 5",
-        accountId: UUID(),
+        model: "凯酷",
+        accountId: sampleAccount.id,
         fuelType: .gas,
         generation: 3,
         odometer: Distance(length: 25000, units: .miles),
         vehicleKey: nil,
     ), backgroundColorName: "lightBlue")
 
-    WatchVehicleView(vehicle: sampleVehicle)
+    container.mainContext.insert(sampleAccount)
+    container.mainContext.insert(sampleVehicle)
+    sampleVehicle.account = sampleAccount
+    return WatchVehicleView(vehicle: sampleVehicle)
         .modelContainer(container)
 }

@@ -43,8 +43,8 @@ struct BetterBlueLockScreenWidget: Widget {
         ) { entry in
             LockScreenVehicleWidgetView(entry: entry)
         }
-        .configurationDisplayName("Vehicle Percentage")
-        .description("Battery or fuel ring with the percentage. The rectangular size adds the vehicle name and range.")
+        .configurationDisplayName("剩余油量")
+        .description("用圆环显示剩余油量，矩形组件还会显示车辆名称和续航。")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular])
     }
 }
@@ -64,8 +64,8 @@ struct BetterBlueLockScreenRangeWidget: Widget {
         ) { entry in
             LockScreenVehicleWidgetView(entry: entry, circularCenter: .range)
         }
-        .configurationDisplayName("Vehicle Range")
-        .description("Battery or fuel ring with the remaining range.")
+        .configurationDisplayName("剩余续航")
+        .description("查看油量与剩余续航。")
         .supportedFamilies([.accessoryCircular])
     }
 }
@@ -81,15 +81,15 @@ struct VehicleLockControlWidget: ControlWidget {
         ) { intent in
             ControlWidgetButton(action: intent) {
                 if let vehicle = intent.vehicle {
-                    Label("Lock \(vehicle.displayName)", systemImage: "lock.fill")
+                    Label("上锁 \(vehicle.displayName)", systemImage: "lock.fill")
                 } else {
-                    Label("Select Vehicle", systemImage: "lock.fill")
+                    Label("选择车辆", systemImage: "lock.fill")
                 }
             }
         }
         .promptsForUserConfiguration()
-        .displayName("Lock Vehicle")
-        .description("Lock your vehicle from Control Center")
+        .displayName("车门上锁")
+        .description("从控制中心给车门上锁")
     }
 }
 
@@ -102,15 +102,15 @@ struct VehicleUnlockControlWidget: ControlWidget {
         ) { intent in
             ControlWidgetButton(action: intent) {
                 if let vehicle = intent.vehicle {
-                    Label("Unlock \(vehicle.displayName)", systemImage: "lock.open.fill")
+                    Label("解锁 \(vehicle.displayName)", systemImage: "lock.open.fill")
                 } else {
-                    Label("Select Vehicle", systemImage: "lock.open.fill")
+                    Label("选择车辆", systemImage: "lock.open.fill")
                 }
             }
         }
         .promptsForUserConfiguration()
-        .displayName("Unlock Vehicle")
-        .description("Unlock your vehicle from Control Center")
+        .displayName("车门解锁")
+        .description("从控制中心解锁车门")
     }
 }
 
@@ -123,15 +123,15 @@ struct ClimateStartControlWidget: ControlWidget {
         ) { intent in
             ControlWidgetButton(action: intent) {
                 if let preset = intent.preset {
-                    Label("Start \(preset.vehicleName) - \(preset.presetName)", systemImage: "thermometer.sun.fill")
+                    Label("远程启动 \(preset.vehicleName) · \(preset.presetName)", systemImage: "engine.combustion")
                 } else {
-                    Label("Select Preset", systemImage: "thermometer.snowflake")
+                    Label("选择智能场景", systemImage: "engine.combustion")
                 }
             }
         }
         .promptsForUserConfiguration()
-        .displayName("Start Climate")
-        .description("Start climate control from Control Center")
+        .displayName("远程启动")
+        .description("按所选智能场景远程启动发动机。")
     }
 }
 
@@ -143,16 +143,16 @@ struct ClimateStopControlWidget: ControlWidget {
             intent: StopClimateControlIntent.self
         ) { intent in
             ControlWidgetButton(action: intent) {
-                if intent.vehicle != nil {
-                    Label("Stop Climate", systemImage: "thermometer.snowflake")
+                if let vehicle = intent.vehicle {
+                    Label("停止远程启动 \(vehicle.displayName)", systemImage: "poweroff")
                 } else {
-                    Label("Select Vehicle", systemImage: "thermometer.snowflake")
+                    Label("选择车辆", systemImage: "poweroff")
                 }
             }
         }
         .promptsForUserConfiguration()
-        .displayName("Stop Climate")
-        .description("Stop climate control from Control Center")
+        .displayName("停止远程启动")
+        .description("向车辆发送停止远程启动的请求。")
     }
 }
 
@@ -164,15 +164,15 @@ struct SurroundViewControlWidget: ControlWidget {
             intent: RequestSurroundViewControlIntent.self
         ) { intent in
             ControlWidgetButton(action: intent) {
-                if intent.vehicle != nil {
-                    Label("Surround View", systemImage: "camera.viewfinder")
+                if let vehicle = intent.vehicle {
+                    Label("拍摄环视 \(vehicle.displayName)", systemImage: "camera.viewfinder")
                 } else {
-                    Label("Select Vehicle", systemImage: "camera.viewfinder")
+                    Label("选择车辆", systemImage: "camera.viewfinder")
                 }
             }
         }
         .promptsForUserConfiguration()
-        .displayName("Request Surround View")
-        .description("Ask your vehicle for fresh 360° photos from Control Center")
+        .displayName("拍摄环视照片")
+        .description("请求车辆重新拍摄环视照片。")
     }
 }

@@ -24,7 +24,12 @@ BB_ENT_WATCH = BetterBlueWatch Watch App/BetterBlueWatch Watch App.entitlements
 BB_ENT_WIDGET = WidgetExtension.entitlements
 BB_ENT_WATCHWIDGET = WatchWidget/WatchWidgetExtension.entitlements
 
+BB_DISABLE_CLOUDKIT = NO
 #include? "Local.xcconfig"
+
+// Apply the local signing configuration to the phone, watch and widgets.
+BB_CLOUDKIT_FLAGS_YES = -DBB_DISABLE_CLOUDKIT
+OTHER_SWIFT_FLAGS = $(inherited) $(BB_CLOUDKIT_FLAGS_$(BB_DISABLE_CLOUDKIT))
 
 // The Unity export only contains arm64 iPhone code. A fresh checkout uses
 // the bundled 2D image until build-unity-ios.sh publishes the runtime.

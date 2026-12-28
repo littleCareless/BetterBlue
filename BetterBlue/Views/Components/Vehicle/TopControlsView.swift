@@ -1,8 +1,9 @@
 import BetterBlueKit
 import SwiftUI
+import UIKit
 
 /// Anchored above the card list. The first four actions never leave the view tree.
-/// No height animation, clipping mask or scroll offset participates in revealing a row.
+/// The grabber follows the bottom of the visible rows throughout the drag.
 struct VehicleConsolePanel: View {
     let vin: String
     @Binding var slots: [String]
@@ -12,24 +13,24 @@ struct VehicleConsolePanel: View {
     let runningCommandID: String?
     let handleTopGap: CGFloat
     let onRun: (VehicleQuickCommand) -> Void
-    let onCollapse: () -> Void
+    let onToggle: () -> Void
 
-    @State private var draggedCommandID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedCommandID: String?
+    @State private var editSession = UUID()
     @State private var draftSlots: [String] = []
 
     enum Layout {
-        static let homeButtonDiameter: CGFloat = 66
-        static let consoleButtonDiameter: CGFloat = 62
-        static let firstRowHeight: CGFloat = 92
-        static let secondRowTopGap: CGFloat = 10
-        static let secondRowHeight: CGFloat = 88
-        static let editButtonTopGap: CGFloat = 16
-        static let editButtonHeight: CGFloat = 36
-        static let handleHeight: CGFloat = 18
-        static let spacing: CGFloat = 8
-        static let homeFootprint = handleHeight + spacing + homeButtonDiameter
-        static let minimumEditingHeight = handleHeight + spacing + firstRowHeight
-            + secondRowTopGap + secondRowHeight + editButtonTopGap + editButtonHeight
+        static let homeButtonDiameter: CGFloat = 56
+        static let consoleButtonDiameter: CGFloat = 56
+        static let firstRowHeight: CGFloat = 84
+        static let secondRowHeight: CGFloat = 84
+        static let rowSpacing = DSSpacing.xs
+        static let editButtonHeight: CGFloat = 44
+        static let handleHeight: CGFloat = 44
+        static let homeFootprint = handleHeight + homeButtonDiameter
+        static let expandedGridHeight = firstRowHeight + rowSpacing + secondRowHeight
+        static let minimumEditingHeight = expandedGridHeight + handleHeight + editButtonHeight
     }
 
     private var order: [String] { isEditing ? draftSlots : slots }
@@ -40,92 +41,151 @@ struct VehicleConsolePanel: View {
         return t * t * (3 - 2 * t)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Button(action: onCollapse) {
-                Capsule()
-                    .fill(DSColor.textTertiary.opacity(0.65))
-                    .frame(width: 42, height: 4)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Layout.handleHeight)
-                    .contentShape(Rectangle())
+    private var handle: some View {
+        Button(action: onToggle) {
+            Capsule()
+                .fill(DSColor.textTertiary.opacity(0.55))
+                .frame(width: 28 + 12 * progress, height: 3)
+                .frame(width: 112, height: Layout.handleHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(DSPressStyle(scale: 0.92))
+        .disabled(progress != 0 && progress != 1)
+        .accessibilityLabel(progress == 0 ? "展开快捷控制" : "收起快捷控制")
+        .accessibilityHint(progress == 0 ? "查看全部快捷键并调整顺序" : "返回控车首页")
+        .accessibilityIdentifier("vehicleConsoleToggle")
+        .onChange(of: progress) { _, value in
+            if value == 0 || value == 1 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
-            .buttonStyle(.plain)
-            .disabled(progress == 0)
-            .padding(.bottom, Layout.spacing)
+        }
+    }
 
-            row(at: 0)
+    private var commandRows: some View {
+        let hasSecondRow = order.count > QuickCommandSlots.rowSize
+        let expandedHeight = hasSecondRow ? Layout.expandedGridHeight : Layout.firstRowHeight
+        let height = Layout.homeButtonDiameter + (expandedHeight - Layout.homeButtonDiameter) * reveal
+        let settled = progress == 0 || progress == 1
+        // Fade each complete icon or title into the space above the grabber.
+        // Keep a small gap even at the very first visible sample.
+        let clearance = Layout.handleHeight / 2 - DSSpacing.xxs
+        func opacity(forBottom edge: CGFloat) -> Double {
+            Double(min(1, max(0, 1 + (height - edge) / clearance)))
+        }
+        let secondRowTop = Layout.firstRowHeight + Layout.rowSpacing
+        let secondRowOpacity = opacity(forBottom: secondRowTop + Layout.consoleButtonDiameter)
+        return VStack(spacing: Layout.rowSpacing) {
+            row(at: 0, titleOpacity: opacity(forBottom: Layout.firstRowHeight))
                 .frame(height: Layout.firstRowHeight, alignment: .top)
-                .allowsHitTesting(progress == 0 || progress == 1)
-
-            if reveal > 0 {
-                row(at: QuickCommandSlots.rowSize)
+                .allowsHitTesting(settled)
+                .accessibilityHidden(!settled)
+            if hasSecondRow && secondRowOpacity > 0 {
+                row(at: QuickCommandSlots.rowSize, titleOpacity: opacity(forBottom: Layout.expandedGridHeight))
                     .frame(height: Layout.secondRowHeight, alignment: .top)
-                    .padding(.top, Layout.secondRowTopGap)
-                    .opacity(Double(reveal))
-                    .offset(y: -18 * (1 - reveal))
+                    .opacity(secondRowOpacity)
                     .allowsHitTesting(progress == 1)
                     .accessibilityHidden(progress < 1)
                     .transition(.identity)
             }
+        }
+        .frame(height: height, alignment: .top)
+    }
 
+    private var controls: some View {
+        VStack(spacing: 0) {
+            commandRows
+            if isEditing {
+                VStack(spacing: 2) {
+                    Text("编辑快捷键").font(.subheadline.weight(.medium))
+                    Text(selectedCommandID == nil ? "按住拖动或点两项交换 · 前四项显示在首页" : "点另一项交换 · 再点已选项取消选择")
+                        .font(.caption)
+                        .foregroundStyle(DSColor.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(height: Layout.handleHeight)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            } else {
+                handle
+            }
             if progress == 1 {
                 editButton
-                    .padding(.top, Layout.editButtonTopGap)
                     .transition(.identity)
             }
         }
-        .environment(\.controlVehicleVIN, vin)
-        .fixedSize(horizontal: false, vertical: true)
-        .offset(y: handleTopGap)
-        .onChange(of: slots) { _, value in QuickCommandSlots.save(value, vin: vin) }
-        .onChange(of: progress) { _, value in
-            if value < 1 && isEditing { isEditing = false; draggedCommandID = nil }
-        }
-        .onChange(of: vin) { _, _ in
-            isEditing = false
-            draggedCommandID = nil
-        }
     }
 
-    private func row(at index: Int) -> some View {
+    var body: some View {
+        controls
+            .environment(\.controlVehicleVIN, vin)
+            .fixedSize(horizontal: false, vertical: true)
+            .offset(y: handleTopGap)
+            .onChange(of: draftSlots) { previous, current in
+                if isEditing && !previous.isEmpty && !current.isEmpty {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            }
+            .onChange(of: isEditing) { _, editing in
+                if !editing {
+                    selectedCommandID = nil
+                    editSession = UUID()
+                    draftSlots = []
+                }
+            }
+            .onChange(of: vin) { _, _ in
+                isEditing = false
+            }
+    }
+
+    private func row(at index: Int, titleOpacity: Double) -> some View {
         let diameter = index == 0
             ? Layout.homeButtonDiameter + (Layout.consoleButtonDiameter - Layout.homeButtonDiameter) * progress
             : Layout.consoleButtonDiameter
         return QuickCommandGrid(
             slots: order, startIndex: index, palette: palette, isEditing: isEditing,
-            onRun: onRun, slotsBinding: $draftSlots, draggedCommandID: $draggedCommandID,
-            onDropCommitted: commitDraftOrder, runningCommandID: runningCommandID,
+            onRun: onRun, slotsBinding: $draftSlots, editSession: $editSession,
+            selectedCommandID: $selectedCommandID, runningCommandID: runningCommandID,
             diameter: diameter,
-            titleOpacity: index == 0 ? Double(reveal) : 1
+            titleOpacity: titleOpacity
         )
-    }
-
-    private func commitDraftOrder() {
-        guard isEditing, draftSlots != slots else { return }
-        slots = draftSlots
+        // Empty columns must not center the icons again when labels appear.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var editButton: some View {
-        Button(isEditing ? "完成" : "编辑快捷键") {
+        HStack(spacing: 12) {
             if isEditing {
-                commitDraftOrder()
+                Button("取消") { isEditing = false }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("放弃本次快捷键排序")
+                Button {
+                    if slots != draftSlots, slots.count == draftSlots.count, Set(slots) == Set(draftSlots) {
+                        slots = draftSlots
+                        QuickCommandSlots.save(slots, vin: vin)
+                    }
+                    isEditing = false
+                } label: {
+                    Text("完成").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(DSColor.accent)
+                .accessibilityHint("保存顺序，前四项显示在首页和小组件")
+                .disabled(runningCommandID != nil)
             } else {
-                draftSlots = slots
-            }
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                isEditing.toggle()
+                Button {
+                    draftSlots = slots
+                    isEditing = true
+                } label: {
+                    Label("编辑快捷键", systemImage: "arrow.up.arrow.down")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .disabled(runningCommandID != nil)
             }
         }
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(isEditing ? Color.white : DSColor.textPrimary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .glassEffect(.regular.tint(isEditing ? DSColor.accent : nil).interactive(), in: Capsule())
-        .disabled(runningCommandID != nil)
-        .buttonStyle(.plain)
+        .controlSize(.large)
         .frame(maxWidth: .infinity)
         .frame(height: Layout.editButtonHeight)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: isEditing)
     }
-
 }

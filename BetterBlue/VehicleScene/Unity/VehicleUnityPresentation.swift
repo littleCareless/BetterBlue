@@ -2,8 +2,10 @@ import SwiftUI
 import UIKit
 
 extension EnvironmentValues {
+    @Entry var launchSplashVisible = false
     @Entry var vehicleUnityEnabled = false
-    @Entry var vehicleUnityPresenting = false
+    @Entry var vehicleModelDisplay = VehicleModelMode.Display.image
+    var vehicleUnityPresenting: Bool { vehicleModelDisplay == .scene }
 }
 
 struct UnityVehicleSlot: PreferenceKey {
@@ -32,6 +34,9 @@ struct VehicleUnityPresentation: ViewModifier {
     let mirrors: VehicleRenderBridge.MirrorState
     var weather: VehicleRenderBridge.Weather = .sunny
     var chinaClock = false
+    var defaultMode: VehicleModelMode = .scene
+    @Environment(\.launchSplashVisible) private var launchSplashVisible
+    @AppStorage(VehicleModelMode.preferenceKey) private var mode: VehicleModelMode?
     @AppStorage(VehicleRenderBridge.Place.preferenceKey) private var place = VehicleRenderBridge.Place.studio
     @Environment(\.colorScheme) private var scheme
     #if DEBUG
@@ -54,6 +59,13 @@ struct VehicleUnityPresentation: ViewModifier {
     @State private var nativeWindowID: ObjectIdentifier?
     private let runtime = UnityRuntimeManager.shared
 
+    private var selectedMode: VehicleModelMode {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-VehicleImageCheck") { return .image }
+        #endif
+        return mode ?? defaultMode
+    }
+
     private var unityConfigured: Bool {
         #if targetEnvironment(simulator) || targetEnvironment(macCatalyst)
         false
@@ -64,19 +76,23 @@ struct VehicleUnityPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         if unityConfigured {
-            let usable = !runtime.failed
+            // Keep the view hierarchy and probe stable across changes. A false
+            // visibility signal parks even a player with a cached viewport.
+            let mode = selectedMode
+            let available = runtime.canRender(in: nativeWindowID)
+            let usable = mode.allowsUnity(launchSplashVisible: launchSplashVisible) && available
             let appActive = phase == .active
             let presenting = active && usable && runtime.isPresenting(in: nativeWindowID)
             content
                 .environment(\.colorScheme, appearance)
                 .environment(\.vehicleUnityEnabled, usable)
-                .environment(\.vehicleUnityPresenting, presenting)
+                .environment(\.vehicleModelDisplay, mode.display(unityAvailable: available, presenting: presenting))
                 .overlayPreferenceValue(UnityVehicleSlot.self) { slot in
                     GeometryReader { proxy in
                         let frame = slot.map { proxy[$0].integral }
                         UnityWindowProbe(
                             rect: frame,
-                            active: active,
+                            active: active && usable,
                             presenting: presenting,
                             appActive: appActive,
                             engineRunning: engineRunning,

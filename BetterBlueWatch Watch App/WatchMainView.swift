@@ -97,50 +97,32 @@ struct WatchEmptyStateView: View {
     @State private var showingTroubleshooting = false
 
     var body: some View {
-        // Drop the giant car icon — it ate ~1/3 of the screen and
-        // forced the helper text to truncate. Text-first layout
-        // leaves room for the full "Add an account on your iPhone
-        // to get started" string and gives the two action buttons
-        // proper tap targets (BorderedProminent + plain bordered)
-        // that can't be hit accidentally together.
-        VStack(spacing: 10) {
-            Text("No Vehicles")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-
-            Text("Add an account on your iPhone to get started.")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // Real buttons (not .plain labels) — proper tap targets,
-            // visible borders, and watchOS handles the row spacing
-            // so users can't tap both at once.
-            VStack(spacing: 6) {
+        ScrollView {
+            VStack(spacing: 9) {
+                Image(systemName: "car.side.fill").font(.title2)
+                Text("暂无车辆").font(.headline)
+                Text("请在 iPhone 上打开驰弦，确认已登录并添加车辆。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     showingDiagnostics = true
                 } label: {
-                    Label("Sync Info", systemImage: "info.circle")
-                        .font(.footnote)
+                    Label("同步诊断", systemImage: "info.circle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(.blue)
-
                 Button {
                     showingTroubleshooting = true
                 } label: {
-                    Label("Troubleshooting", systemImage: "questionmark.circle")
-                        .font(.footnote)
+                    Label("常见问题", systemImage: "questionmark.circle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(.secondary)
             }
-            .padding(.top, 4)
+            .buttonStyle(.bordered)
+            .font(.footnote)
+            .padding(.horizontal, 6)
         }
-        .padding(.horizontal)
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticInfoView()
         }
@@ -215,9 +197,9 @@ struct WatchVehicleCarouselView: View {
                 .scrollTargetBehavior(.paging)
                 .onScrollGeometryChange(for: Double.self) { geometry in
                     let pageWidth = geometry.containerSize.width
-                    let offset = geometry.contentOffset.x / pageWidth
-                    return offset
-                } action: { offset, _ in
+                    guard pageWidth > 0 else { return 0 }
+                    return Double(geometry.contentOffset.x / pageWidth)
+                } action: { _, offset in
                     scrollOffset = offset
                 }
             }

@@ -79,7 +79,13 @@ struct MainView: View {
     /// the struct.
     private let instanceTag = String(UUID().uuidString.prefix(6))
 
-    @State private var selectedVehicleIndex = 0
+    @State private var selectedVehicleID: UUID?
+    @State private var pendingSimulation: SimulatedK5.Selection?
+    @State private var simulationUnavailable = false
+    @State private var profileGeneration = UUID()
+    @State private var locallyRestoredVehicleID: UUID?
+    @State private var vehicleRestoreFailed = false
+    @State private var unavailableVehicleLink = false
     /// Owned here (not in `PersistentVehicleSheet`) so the MFA verify
     /// sheet survives the `scenePhase != .active` view-tree swap in
     /// `stateContent` below. If this lived on the per-vehicle sheet,
@@ -130,74 +136,137 @@ struct MainView: View {
     /// Guards against kicking off a second geocode while one is running.
     @State private var isGeocodingLocaleRegion = false
 
+    // Keep the identity even when a sort or insertion changes every visible index.
     var currentVehicle: BBVehicle? {
-        guard selectedVehicleIndex < displayedVehicles.count else {
-            return nil
-        }
-        return displayedVehicles[selectedVehicleIndex]
+        let vehicles = displayedVehicles
+        return vehicles.first { $0.id == selectedVehicleID } ?? vehicles.first
     }
 
-    // MARK: - Map Centering Logic
+    private func reconcileSelection(_ visibleIDs: [UUID]) {
+        if let selectedVehicleID, visibleIDs.contains(selectedVehicleID) { return }
+        selectedVehicleID = visibleIDs.first
+    }
 
-    /// 调试：创建假账号与一台电动车，供模拟器冒烟测试使用。
+    // A menu action can arrive after the list changed. Resolve the tapped row
+    // against the same snapshot the menu displayed, then check it is still visible.
+    private func vehicleIndexBinding(for vehicles: [BBVehicle]) -> Binding<Int> {
+        let ids = vehicles.map(\.id)
+        return Binding(
+            get: { ids.firstIndex { $0 == selectedVehicleID } ?? 0 },
+            set: { index in
+                guard ids.indices.contains(index),
+                      displayedVehicles.contains(where: { $0.isLive && !$0.isHidden && $0.id == ids[index] })
+                else { return }
+                selectedVehicleID = ids[index]
+            }
+        )
+    }
+
+    #if DEBUG
+    /// 调试：创建模拟账号与一台燃油版凯酷，供模拟器冒烟测试使用。
     /// 只在 `-SeedFakeAccount` 启动参数下调用，且已有账号时不做任何事。
     @MainActor
     private func seedFakeAccountForDebug() async {
-        let existing = (try? modelContext.fetch(FetchDescriptor<BBAccount>())) ?? []
-        NSLog("%@", "[SeedFakeAccount] start existing=\(existing.count)")
-        guard existing.isEmpty else { return }
+        guard !BetterBlueApp.offlineReview,
+              (try? modelContext.fetchCount(FetchDescriptor<BBAccount>())) == 0 else { return }
         let account = BBAccount(
             username: "testaccount@betterblue.com",
             password: "betterblue",
             refreshToken: "",
             pin: "",
             brand: .fake,
-            region: .usa
+            region: .china
         )
         modelContext.insert(account)
-        let vehicle = BBVehicle(from: Vehicle(
-            vin: "KNAFAKE0000000001",
-            regId: "FAKE001",
-            model: "起亚 K5 凯酷",
-            accountId: account.id,
-            fuelType: .gas,
-            generation: 3,
-            odometer: Distance(length: 21_000, units: .kilometers)
-        ))
-        // 预置一份合理的车况，让 -OpenPage 冒烟测试能看到真实数值
-        // （假客户端读取车辆自身保存的状态，而不是凭空生成）。
-        vehicle.gasRange = VehicleStatus.FuelRange(range: Distance(length: 412, units: .kilometers), percentage: 78)
-        vehicle.lockStatus = .locked
-        vehicle.climateStatus = VehicleStatus.ClimateStatus(
-            defrostOn: false,
-            airControlOn: true,
-            steeringWheelHeatingOn: false,
-            temperature: Temperature(value: 22, units: .celsius)
-        )
-        vehicle.doorOpen = VehicleStatus.DoorStatus(
-            frontLeft: false, frontRight: false, backLeft: false, backRight: false
-        )
-        vehicle.windowOpen = VehicleStatus.WindowStatus(
-            frontLeft: false, frontRight: false, backLeft: false, backRight: false
-        )
-        vehicle.trunkOpen = false
-        vehicle.hoodOpen = false
-        vehicle.sunroofOpen = false
-        vehicle.tirePressureWarning = VehicleStatus.TirePressureWarning(
-            frontLeft: false, frontRight: false, rearLeft: false, rearRight: false, all: false
-        )
-        vehicle.location = VehicleStatus.Location(latitude: 31.2304, longitude: 121.4737)
-        vehicle.battery12V = 82
-        vehicle.syncDate = Date()
-        vehicle.lastUpdated = Date()
+        let vehicle = SimulatedK5.make(accountId: account.id, vin: "KNAFAKE0000000001", regId: "FAKE001")
         modelContext.insert(vehicle)
         vehicle.account = account
         try? modelContext.save()
         try? await account.initialize(modelContext: modelContext)
         try? await account.loadVehicles(modelContext: modelContext)
         try? await account.fetchAndUpdateVehicleStatus(for: vehicle, modelContext: modelContext)
-        NSLog("%@", "[SeedFakeAccount] seeded \(account.username) / \(vehicle.vin) exists=\((try? modelContext.fetchCount(FetchDescriptor<BBAccount>())) ?? -1)")
+        NSLog("[SeedFakeAccount] created local demo")
     }
+
+    private func runDebugLaunchActions() {
+        let arguments = ProcessInfo.processInfo.arguments
+        if !BetterBlueApp.offlineReview, arguments.contains("-AutoOpenAddAccount") {
+            showingAddAccount = true
+        }
+        if !BetterBlueApp.offlineReview, arguments.contains("-SeedFakeAccount") {
+            Task { await seedFakeAccountForDebug() }
+        }
+        if !BetterBlueApp.offlineReview, arguments.contains("-BLEKeyReadCheck") {
+            Task { @MainActor in
+                guard let car = currentVehicle, let account = car.account else {
+                    print("[DKC] no selected vehicle")
+                    return
+                }
+                do {
+                    try await account.checkBLECapability(car, context: modelContext)
+                } catch {
+                    print("[DKC] vehicle lookup failed", String(describing: type(of: error)), (error as? APIError)?.code ?? 0)
+                    return
+                }
+                guard car.bleFunc == "1" else {
+                    print("[DKC] capability unavailable")
+                    return
+                }
+                print("[DKC] supported")
+                // Avoid racing the initial account and vehicle refresh.
+                try? await Task.sleep(for: .seconds(4))
+                do {
+                    let profile = try await account.fetchChinaVehicleProfile(vin: car.vin, modelContext: modelContext)
+                    func report(_ fields: [String: KiaJSONValue], path: String) {
+                        for (key, value) in fields {
+                            if ["protocolType", "vehicleType", "ccuCCS2ProtocolSupport"].contains(key) {
+                                print("[DKC]", path + "." + key, value.intValue as Any)
+                            }
+                            if let nested = value.objectValue { report(nested, path: path + "." + key) }
+                        }
+                    }
+                    report(profile.raw, path: "profile")
+                    print("[DKC] profile sections", profile.raw.count, "window control", profile.supportsWindowOpenClose as Any,
+                          "excluded settings", profile.excludedCPWKeys.count)
+                } catch {
+                    print("[DKC] profile unavailable", type(of: error), (error as? APIError)?.code ?? 0)
+                }
+                sheetPresentation.show(.digitalKey(vehicle: car))
+            }
+        }
+        // Only schedule navigation for explicit screenshot runs.
+        guard let index = arguments.firstIndex(of: "-OpenPage"),
+              arguments.indices.contains(index + 1) else { return }
+        let page = arguments[index + 1]
+        if BetterBlueApp.offlineReview,
+           !["status", "noti", "reservation", "more", "scene", "settings", "profile"].contains(page) {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            guard let acct = (try? modelContext.fetch(FetchDescriptor<BBAccount>()))?.first,
+                  let veh = acct.safeVehicles.first else { return }
+            switch page {
+            case "status": sheetPresentation.show(.vehicleStatus(vehicle: veh))
+            case "autocare": sheetPresentation.show(.autoCare(vehicle: veh))
+            case "trips": sheetPresentation.show(.tripDetails(vehicle: veh))
+            case "vehicleinfo": sheetPresentation.show(.vehicleInfo(vehicle: veh))
+            case "nccw": sheetPresentation.show(.nccwTest(vehicle: veh))
+            case "userset": sheetPresentation.show(.userSettings(vehicle: veh))
+            case "noti": sheetPresentation.show(.more(vehicle: veh))
+            case "reservation": sheetPresentation.show(.engineReservation(vehicle: veh))
+            case "more": sheetPresentation.show(.more(vehicle: veh))
+            case "map": sheetPresentation.show(.vehicleMap(vehicle: veh))
+            case "settings": sheetPresentation.show(.settings)
+            case "security": sheetPresentation.show(.accountInfo(account: acct))
+            case "scene": selectedTab = .vehicle
+            case "profile": selectedTab = .profile
+            default: break
+            }
+        }
+    }
+    #endif
+
+    // MARK: - Map Centering Logic
 
     /// Centralized map centering configuration
     private enum MapCenteringConfig {
@@ -230,131 +299,100 @@ struct MainView: View {
         return shouldUpdate
     }
 
-    private var widgetSummaries: [WidgetVehicleSummary] {
-        guard !accounts.isEmpty else { return [] }
+    private struct WidgetInput: Equatable {
+        let summary: WidgetVehicleSummary
+        let source: QuickCommandSlots.Source
+    }
+
+    private var widgetInputs: [WidgetInput] {
+        guard !BetterBlueApp.offlineReview, !accounts.isEmpty else { return [] }
         return displayedVehicles.map {
-            WidgetVehicleSummary($0, controls: QuickCommandSlots.widgetControls(vin: $0.vin))
+            WidgetInput(summary: WidgetVehicleSummary($0, controls: []), source: QuickCommandSlots.Source($0))
         }
     }
 
-    var body: some View {
+    private func publishWidgets(_ inputs: [WidgetInput]) {
+        guard !BetterBlueApp.offlineReview else { return }
+        WidgetVehicleSummary.publish(inputs.map {
+            var summary = $0.summary
+            summary.controls = QuickCommandSlots.widgetControls($0.source.visibleSlots())
+            return summary
+        })
+    }
+
+    private var simulationContent: some View {
         mainContent
+            .environment(\.openNewSimulation, beginSimulation)
+            .disabled(pendingSimulation != nil)
+            .overlay {
+                if pendingSimulation != nil {
+                    ProgressView("正在打开模拟凯酷")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(DSColor.canvas)
+                }
+            }
+            .onChange(of: pendingSimulation?.resolve(accounts: accounts, vehicles: displayedVehicles)?.id) { _, id in
+                guard let id, let target = pendingSimulation, id == target.vehicleID else { return }
+                selectedVehicleID = id
+                lastError = nil
+                selectedTab = .vehicle
+                pendingSimulation = nil
+            }
+            .task(id: pendingSimulation) {
+                guard let target = pendingSimulation else { return }
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                guard target == pendingSimulation else { return }
+                pendingSimulation = nil
+                selectedTab = .profile
+                simulationUnavailable = true
+            }
+            .alert("模拟账号已保存，暂未切换车辆", isPresented: $simulationUnavailable) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("请在车辆列表中核对模拟凯酷，无需重复添加。")
+            }
+    }
+
+    var body: some View {
+        simulationContent
             .onChange(of: scenePhase, initial: true) { old, new in
+                guard !BetterBlueApp.offlineReview else { return }
                 vehicleRefresh.lifecycle(active: new == .active, background: new == .background,
                                          vehicle: currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext)
-                BBLogger.info(.app, "[SVI-\(instanceTag)] scenePhase \(old) → \(new) (idx=\(selectedVehicleIndex), count=\(displayedVehicles.count))")
+                BBLogger.info(.app, "[SVI-\(instanceTag)] scenePhase \(old) → \(new) (count=\(displayedVehicles.count))")
                 if new == .background {
+                    WidgetControlRoute.shared.pending = nil
                     weatherManager.cancel()
                     finishStoreWorkBeforeSuspension()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: QuickCommandSlots.changed)) { _ in
-                WidgetVehicleSummary.publish(widgetSummaries)
+                publishWidgets(widgetInputs)
             }
-            .onChange(of: widgetSummaries, initial: true) { _, summaries in
-                WidgetVehicleSummary.publish(summaries)
+            .onChange(of: widgetInputs, initial: true) { _, inputs in
+                publishWidgets(inputs)
             }
             .onAppear {
-            if ProcessInfo.processInfo.arguments.contains("-AutoOpenAddAccount") { showingAddAccount = true }
-            // 调试：-SeedFakeAccount 在没有账号时写入一个假账号与车辆，
-            // 用于 -OpenPage 冒烟测试（与 -OpenPage 一样属于调试启动参数）。
-            if ProcessInfo.processInfo.arguments.contains("-SeedFakeAccount") {
-                NSLog("%@", "[SeedFakeAccount] requested, args=\(ProcessInfo.processInfo.arguments)")
-                Task { await seedFakeAccountForDebug() }
-            }
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-BLEKeyReadCheck") {
-                Task { @MainActor in
-                    guard let car = currentVehicle, let account = car.account else {
-                        print("[DKC] no selected vehicle")
-                        return
+                #if DEBUG
+                runDebugLaunchActions()
+                #endif
+                // 中国区账号：确保公制单位（公里/摄氏度）
+                if let accounts = try? modelContext.fetch(FetchDescriptor<BBAccount>()),
+                   accounts.contains(where: { $0.brand == "kia" && $0.region == "CN" }) {
+                    AppSettings.shared.preferredDistanceUnit = .kilometers
+                    if AppSettings.shared.preferredTemperatureUnit == .fahrenheit {
+                        AppSettings.shared.preferredTemperatureUnit = .celsius
                     }
-                    do {
-                        try await account.checkBLECapability(car, context: modelContext)
-                    } catch {
-                        print("[DKC] vehicle lookup failed", String(describing: type(of: error)), (error as? APIError)?.code ?? 0)
-                        return
-                    }
-                    guard car.bleFunc == "1" else {
-                        print("[DKC] capability unavailable")
-                        return
-                    }
-                    print("[DKC] supported")
-                    // Avoid racing the initial account and vehicle refresh.
-                    try? await Task.sleep(for: .seconds(4))
-                    do {
-                        let profile = try await account.fetchChinaVehicleProfile(vin: car.vin, modelContext: modelContext)
-                        func report(_ fields: [String: KiaJSONValue], path: String) {
-                            for (key, value) in fields {
-                                if ["protocolType", "vehicleType", "ccuCCS2ProtocolSupport"].contains(key) {
-                                    print("[DKC]", path + "." + key, value.intValue as Any)
-                                }
-                                if let nested = value.objectValue { report(nested, path: path + "." + key) }
-                            }
-                        }
-                        report(profile.raw, path: "profile")
-                        print("[DKC] profile sections", profile.raw.count, "window control", profile.supportsWindowOpenClose as Any,
-                              "excluded settings", profile.excludedCPWKeys.count)
-                    } catch {
-                        print("[DKC] profile unavailable", type(of: error), (error as? APIError)?.code ?? 0)
-                    }
-                    sheetPresentation.show(.digitalKey(vehicle: car))
                 }
-            }
-            #endif
-            // 调试：-OpenPage status|autocare|userset|noti|reservation|more 直接打开页面做静态验证
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-            if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-OpenPage"),
-               idx + 1 < ProcessInfo.processInfo.arguments.count,
-               let acct = (try? modelContext.fetch(FetchDescriptor<BBAccount>()))?.first,
-               let veh = acct.safeVehicles.first {
-                NSLog("%@", "[OpenPage] page=\(ProcessInfo.processInfo.arguments[idx + 1])")
-                switch ProcessInfo.processInfo.arguments[idx + 1] {
-                case "status": sheetPresentation.show(.vehicleStatus(vehicle: veh))
-                case "autocare": sheetPresentation.show(.autoCare(vehicle: veh))
-                case "trips": sheetPresentation.show(.tripDetails(vehicle: veh))
-                case "vehicleinfo": sheetPresentation.show(.vehicleInfo(vehicle: veh))
-                case "nccw": sheetPresentation.show(.nccwTest(vehicle: veh))
-                case "userset": sheetPresentation.show(.userSettings(vehicle: veh))
-                case "noti": sheetPresentation.show(.more(vehicle: veh))
-                case "reservation": sheetPresentation.show(.engineReservation(vehicle: veh))
-                case "more": sheetPresentation.show(.more(vehicle: veh))
-                case "map": sheetPresentation.show(.vehicleMap(vehicle: veh))
-                case "settings": sheetPresentation.show(.settings)
-                case "security": sheetPresentation.show(.accountInfo(account: acct))
-                case "scene": selectedTab = .vehicle
-                case "profile": selectedTab = .profile
-                default: break
-                }
-            }
-            }
-            // 中国区账号：确保公制单位（公里/摄氏度）
-            if let accounts = try? modelContext.fetch(FetchDescriptor<BBAccount>()),
-               accounts.contains(where: { $0.brand == "kia" && $0.region == "CN" }) {
-                AppSettings.shared.preferredDistanceUnit = .kilometers
-                if AppSettings.shared.preferredTemperatureUnit == .fahrenheit {
-                    AppSettings.shared.preferredTemperatureUnit = .celsius
-                }
-            }
-                BBLogger.info(.app, "[SVI-\(instanceTag)] MainView .onAppear (idx=\(selectedVehicleIndex), count=\(displayedVehicles.count))")
+                BBLogger.info(.app, "[SVI-\(instanceTag)] MainView .onAppear (count=\(displayedVehicles.count))")
                 applyMinimumWindowSize()
-                // Center the map on the current vehicle. Pure
-                // map operation — does NOT touch
-                // `selectedVehicleIndex` (that was the bug
-                // `centerOnFirstAvailableVehicle` introduced on
-                // every return-from-background). On cold launch
-                // with cached SwiftData, currentVehicle is
-                // already populated here, so the map renders
-                // zoomed in on the right vehicle from the start
-                // instead of showing a continent-scale view
-                // until the user swipes. updateMapRegion falls
-                // back to the locale-region view when the vehicle
-                // has no usable coordinate.
+                // Recenter cached data on launch without changing the control target.
                 if currentVehicle != nil {
                     updateMapRegion(reason: "initial view appearance")
                 }
-                if displayedVehicles.isEmpty, !accounts.isEmpty, !isLoading, !accounts.contains(where: { $0.regionEnum == .china && $0.brandEnum == .kia }) {
-                    Task { await loadVehiclesForAllAccounts() }
+                if !BetterBlueApp.offlineReview, displayedVehicles.isEmpty, !accounts.isEmpty, !isLoading,
+                   hiddenVehicles.isEmpty, !accounts.contains(where: \.requiresChinaManualRefresh) {
+                    Task { await loadVehiclesForAllAccounts(automatic: true) }
                 }
             }
             .onChange(of: currentVehicle?.location, initial: true) { _, _ in
@@ -370,42 +408,36 @@ struct MainView: View {
                     updateMapRegion(reason: "vehicle location updated")
                 }
             }
-            .onChange(of: displayedVehicles.count) { oldCount, newCount in
-                BBLogger.info(.app, "[SVI] count: \(oldCount) → \(newCount), idx=\(selectedVehicleIndex)")
-                // If vehicles were removed/hidden, ensure selectedVehicleIndex is valid
-                if selectedVehicleIndex >= displayedVehicles.count,
-                   !displayedVehicles.isEmpty {
-                    let clamped = min(selectedVehicleIndex, displayedVehicles.count - 1)
-                    BBLogger.info(.app, "[SVI] clamping \(selectedVehicleIndex) → \(clamped) (count=\(displayedVehicles.count))")
-                    selectedVehicleIndex = clamped
-                }
-
-                // Only update map region if this is a meaningful change after startup
-                if currentVehicle != nil, oldCount > 0 {
-                    // Only recenter if we're removing vehicles,
-                    // not adding them during startup
-                    if newCount < oldCount {
-                        updateMapRegion(
-                            reason: "vehicles removed, recentering (onChange)",
-                        )
-                    } else {
-                        BBLogger.debug(.app, "MapCentering: Vehicles added, but keeping current position")
-                    }
+            .onChange(of: displayedVehicles.map(\.id), initial: true) { oldIDs, newIDs in
+                reconcileSelection(newIDs)
+                if !newIDs.isEmpty, newIDs.count < oldIDs.count {
+                    updateMapRegion(reason: "vehicles removed, recentering (onChange)")
                 }
             }
-            .onChange(of: currentVehicle?.id) { _, _ in
-                vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext, reason: .vehicleChanged)
+            .onChange(of: WeatherManager.Scope(currentVehicle), initial: true) { _, _ in
+                weatherManager.select(currentVehicle)
+            }
+            .onChange(of: currentVehicle?.id) { _, id in
+                // Even show(reason: nil) can start periodic reads. A local unhide
+                // leaves refresh scheduling to the next normal tab or lifecycle event.
+                if let id, id == locallyRestoredVehicleID { return }
+                locallyRestoredVehicleID = nil
+                guard !BetterBlueApp.offlineReview else { return }
+                vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status,
+                                    context: modelContext, reason: .vehicleChanged)
             }
             .onChange(of: selectedTab) { _, _ in
+                guard !BetterBlueApp.offlineReview else { return }
                 vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle || selectedTab == .status, context: modelContext, reason: .homePageVisible)
             }
             .onChange(of: pendingReservation, initial: true) { _, identifier in
+                guard !BetterBlueApp.offlineReview else { return }
                 guard !identifier.isEmpty else { return }
                 pendingReservation = ""
-                for (index, car) in displayedVehicles.enumerated() where car.isChinaKia {
+                for car in displayedVehicles where car.isChinaKia {
                     guard let saved = car.offlinePages.load(ReservationNotice.key, as: KiaReservationReceipt.self)?.value,
                           !saved.cancelled, ReservationNotice.identifiers(saved).contains(identifier) else { continue }
-                    selectedVehicleIndex = index
+                    selectedVehicleID = car.id
                     selectedTab = .vehicle
                     sheetPresentation.show(.engineReservation(vehicle: car))
                     break
@@ -414,25 +446,51 @@ struct MainView: View {
             .onReceive(
                 NotificationCenter.default.publisher(for: .selectVehicle),
             ) { notification in
-                guard let vin = notification.object as? String else { return }
-                if let index = displayedVehicles.firstIndex(where: {
-                    $0.vin == vin
-                }) {
-                    BBLogger.info(.app, "[SVI] selectVehicle notification → \(index) (vin=\(vin))")
-                    selectedTab = .vehicle
-                    selectedVehicleIndex = index
-                    WidgetControlRoute.shared.pending = nil
-                    if let id = notification.userInfo?["control"] as? String,
-                       QuickCommandSlots.load(vin: vin).prefix(4).contains(id) {
-                        WidgetControlRoute.shared.pending = .init(vin: vin, command: id)
-                    }
-                    updateMapRegion(reason: "deep link to vehicle")
-                    // Asked for by name, the vehicle gets the map back
-                    // even if it was already the one selected.
-                    mapRecentering.recenter()
-                    vehicleRefresh.show(currentVehicle, homeVisible: selectedTab == .vehicle, context: modelContext, reason: .homePageVisible)
-                }
+                openVehicle(notification)
             }
+            .alert("请重新选择车辆或快捷操作", isPresented: $unavailableVehicleLink) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("无法确认链接对应的车辆、账号或按钮。请在控车页核对，未发送任何指令。")
+            }
+            .alert("未能恢复显示车辆", isPresented: $vehicleRestoreFailed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("无法保存车辆的显示设置，请重试。")
+            }
+    }
+
+    // SwiftData may deliver the new account and its cars in separate updates.
+    // Keep the previous car inaccessible until both queries agree on the owner.
+    private func beginSimulation(_ target: SimulatedK5.Selection) {
+        pendingSimulation = target
+        WidgetControlRoute.shared.pending = nil
+        sheetPresentation.dismiss()
+        showingAddAccount = false
+        profileGeneration = UUID()
+    }
+
+    private func openVehicle(_ notification: Notification) {
+        guard !BetterBlueApp.offlineReview else { return }
+        WidgetControlRoute.shared.pending = nil
+        let target = (notification.object as? VehicleHomeLink)
+            ?? (notification.object as? String).flatMap(VehicleHomeLink.init(notificationVIN:))
+        guard let target, let car = target.resolve(in: modelContext),
+              displayedVehicles.contains(where: { $0 === car }) else {
+            unavailableVehicleLink = true
+            return
+        }
+        unavailableVehicleLink = false
+        selectedTab = .vehicle
+        selectedVehicleID = car.id
+        if let id = target.control {
+            let slots = QuickCommandSlots.Source(car).visibleSlots().prefix(QuickCommandSlots.rowSize)
+            guard slots.contains(id) else { unavailableVehicleLink = true; return }
+            WidgetControlRoute.shared.pending = .init(vin: car.vin, vehicleID: car.id, accountID: car.accountId, command: id)
+        }
+        updateMapRegion(reason: "deep link to vehicle")
+        mapRecentering.recenter()
+        vehicleRefresh.show(car, homeVisible: true, context: modelContext, reason: .homePageVisible)
     }
 
     /// Leaving the app: save now rather than let autosave fire after the
@@ -570,6 +628,7 @@ struct MainView: View {
                 }
                 Tab("控车", systemImage: "car.side.fill", value: MainTab.vehicle) {
                     vehicleTab(systemBottom: window.safeAreaInsets.bottom)
+                        .statusBarHidden(false)
                         .onPreferenceChange(ConsoleProgressKey.self) { consoleProgress = $0 }
                         .toolbarVisibility(consoleProgress > 0 ? .hidden : .visible, for: .tabBar)
                 }
@@ -646,11 +705,12 @@ struct MainView: View {
         vehicleContent(systemBottom: systemBottom)
             .background { DSColor.canvas.ignoresSafeArea().modifier(VehicleFallbackBackdrop()) }
             .modifier(VehicleUnityPresentation(
-                active: selectedTab == .vehicle && !showingAddAccount,
+                active: pendingSimulation == nil && selectedTab == .vehicle && !showingAddAccount && (accounts.isEmpty || showsVehicles),
                 engineRunning: showsVehicles && currentVehicle?.engineOn == true,
                 mirrors: VehicleMirrorPreferences.shared.state(for: showsVehicles ? currentVehicle : nil),
-                weather: weatherManager.renderWeather,
-                chinaClock: useChinaClock
+                weather: weatherManager.renderWeather(for: currentVehicle),
+                chinaClock: useChinaClock,
+                defaultMode: currentVehicle?.isSimulatedK5 == true ? .image : .scene
             ))
     }
 
@@ -658,13 +718,17 @@ struct MainView: View {
         NavigationStack {
             if showsVehicles, let vehicle = currentVehicle {
                 VehicleStatusDetailView(vehicle: vehicle)
+            } else if !hiddenVehicles.isEmpty {
+                hiddenVehiclesView
+                    .navigationTitle("车况")
+                    .navigationBarTitleDisplayMode(.large)
             } else {
                 DSPage {
                     DSEmptyStateView(
                         icon: "gauge.with.dots.needle.33percent",
                         title: "暂无车辆状态",
-                        message: "请先在「我的」中登录账号并绑定车辆",
-                        actionTitle: "前往登录",
+                        message: "在「我的」登录 Kia 账号或体验模拟凯酷",
+                        actionTitle: "前往我的",
                         action: { selectedTab = .profile }
                     )
                 }
@@ -688,6 +752,7 @@ struct MainView: View {
                 }
             }
         )
+        .id(profileGeneration)
     }
 
     private func vehicleContent(systemBottom: CGFloat) -> some View {
@@ -707,9 +772,10 @@ struct MainView: View {
                 GeometryReader { geo in
                     // Keep the camera reference stable while the native bar hides.
                     let bottom = consoleProgress > 0 ? max(systemBottom, collapsedBottomInset) : geo.safeAreaInsets.bottom
+                    let vehicles = displayedVehicles
                     VehicleHomeContainer(
-                        bbVehicles: displayedVehicles,
-                        selectedVehicleIndex: $selectedVehicleIndex,
+                        bbVehicles: vehicles,
+                        selectedVehicleIndex: vehicleIndexBinding(for: vehicles),
                         onSuccessfulRefresh: { lastError = nil },
                         mfaState: mfaState,
                         sheetPresentation: sheetPresentation,
@@ -817,15 +883,8 @@ struct MainView: View {
                     }
             }
         case .vehicleConfiguration(let vehicle):
-            NavigationView {
+            NavigationStack {
                 FakeVehicleDetailView(vehicle: vehicle)
-                    .navigationTitle("配置车辆")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button("完成") { sheetPresentation.dismiss() }
-                        }
-                    }
             }
         case .tripDetails(let vehicle):
             NavigationView {
@@ -933,6 +992,54 @@ struct MainView: View {
         }
     }
 
+    private var hiddenVehicles: [BBVehicle] {
+        guard displayedVehicles.isEmpty else { return [] }
+        return accounts.flatMap { account in
+            account.safeVehicles.filter {
+                $0.isLive && $0.isHidden && $0.account === account && $0.accountId == account.id
+            }
+        }.sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    private var hiddenVehiclesView: some View {
+        let vehicles = hiddenVehicles
+        return ContentUnavailableView {
+            Label("所有车辆已隐藏", systemImage: "eye.slash")
+        } description: {
+            Text("恢复显示只会更改车辆列表，不会刷新车况。")
+        } actions: {
+            if vehicles.count == 1, let vehicle = vehicles.first {
+                Button("恢复显示车辆", systemImage: "eye") { restoreVehicle(vehicle) }
+                    .buttonStyle(.glassProminent)
+            } else {
+                Menu("恢复显示车辆", systemImage: "eye") {
+                    ForEach(vehicles, id: \.id) { vehicle in
+                        let owner = UserCenterIdentity.maskedUsername(vehicle.account?.username ?? "")
+                        Button("\(vehicle.displayName) · \(vehicle.vin.suffix(4)) · \(owner)") {
+                            restoreVehicle(vehicle)
+                        }
+                    }
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private func restoreVehicle(_ vehicle: BBVehicle) {
+        // Same local preference as LoginCredentialsView, also available in the isolated garage.
+        guard hiddenVehicles.contains(where: { $0 === vehicle }) else { return }
+        vehicle.isHidden = false
+        do {
+            try modelContext.save()
+            locallyRestoredVehicleID = vehicle.id
+            selectedVehicleID = vehicle.id
+            lastError = nil
+        } catch {
+            vehicle.isHidden = true
+            vehicleRestoreFailed = true
+        }
+    }
+
     private var needsBinding: Bool {
         displayedVehicles.isEmpty && !accounts.isEmpty && accounts.allSatisfy {
             $0.safeVehicles.isEmpty && unboundAccounts.contains($0.id)
@@ -943,9 +1050,11 @@ struct MainView: View {
     private var stateContent: some View {
         if accounts.isEmpty {
             GuestVehicleHome { selectedTab = .profile }
+        } else if !hiddenVehicles.isEmpty {
+            hiddenVehiclesView
         } else if needsBinding, !isLoading, lastError == nil {
             ContentUnavailableView {
-                Label("尚未绑定车辆", systemImage: "car.badge.plus")
+                Label("尚未绑定车辆", systemImage: "car.fill")
             } description: {
                 Text("请在起亚官方网页核对账号并完成绑定，返回后请点击“重新检查”。")
             } actions: {
@@ -1004,7 +1113,7 @@ struct RecenterButton: View {
                 .contentShape(Circle())
                 .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .opacity(isShown ? 1 : 0)
         .scaleEffect(isShown ? 1 : 0.7)
         .allowsHitTesting(isShown)
@@ -1039,6 +1148,7 @@ extension MainView {
     private func updateMapRegion(
         reason: String = "unknown",
     ) {
+        guard !BetterBlueApp.offlineReview else { return }
         BBLogger.debug(.app, "MapCentering: updateMapRegion called - \(reason)")
 
         guard let vehicle = currentVehicle else {
@@ -1048,7 +1158,7 @@ extension MainView {
 
         guard vehicle.coordinate != nil else {
             BBLogger.error(.app, "MapCentering: Vehicle \(vehicle.displayName) has no coordinate")
-            if !vehicle.isChinaKia { applyMissingLocationFallback() }
+            if !vehicle.isChinaKia, vehicle.id != locallyRestoredVehicleID { applyMissingLocationFallback() }
             return
         }
 
@@ -1119,71 +1229,14 @@ extension MainView {
             }
         }
     }
-
-    /// Center map on first available vehicle. ALSO reassigns
-    /// `selectedVehicleIndex` only when there isn't already a valid
-    /// selection — otherwise this function ran on `.onAppear` and
-    /// every return-from-background, snapping the user back to
-    /// vehicle 0 (or the first one with a location) regardless of
-    /// what they were actually viewing.
-    private func centerOnFirstAvailableVehicle(
-        reason: String = "initial load",
-    ) {
-        BBLogger.debug(.app, "MapCentering: centerOnFirstAvailableVehicle called - \(reason)")
-
-        // If the current selection already has a location, just
-        // re-center the map on it. Don't touch selectedVehicleIndex.
-        if currentVehicle?.coordinate != nil {
-            updateMapRegion(reason: "re-centering on current vehicle (\(reason))")
-            return
-        }
-
-        // Otherwise (no current selection, or it has no location)
-        // pick the first vehicle that does have one.
-        if let firstVehicleWithLocation = displayedVehicles.first(where: {
-            $0.coordinate != nil
-        }),
-            let index = displayedVehicles.firstIndex(of: firstVehicleWithLocation) {
-            BBLogger.info(.app, "[SVI] centerOnFirstAvailableVehicle setting \(selectedVehicleIndex) → \(index) (reason=\(reason))")
-            selectedVehicleIndex = index
-            updateMapRegion(
-                reason: "centering on \(firstVehicleWithLocation.displayName)",
-            )
-        } else {
-            BBLogger.error(.app, "MapCentering: No vehicles with location data found")
-        }
-    }
 }
 
 // MARK: - Vehicle Loading
 
 extension MainView {
-    /// Initialize the view from SwiftData (no separate cache needed)
-    private func initializeFromSwiftData() {
-        BBLogger.debug(.app, "MapCentering: Available vehicles: \(displayedVehicles.count)")
-        for (index, vehicle) in displayedVehicles.enumerated() {
-            let hasCoord = vehicle.coordinate != nil
-            BBLogger.debug(.app, "MapCentering: Vehicle \(index): \(vehicle.displayName) - has coordinate: \(hasCoord)")
-        }
-        if let firstVehicleWithLocation = displayedVehicles.first(where: {
-            $0.coordinate != nil
-        }),
-            let index = displayedVehicles.firstIndex(of: firstVehicleWithLocation) {
-            BBLogger.info(.app, "[SVI] initializeFromSwiftData setting \(selectedVehicleIndex) → \(index)")
-            selectedVehicleIndex = index
-            let center = calculateMapCenter(
-                for: firstVehicleWithLocation,
-            )
-            mapRegion = MKCoordinateRegion(
-                center: center,
-                span: MapCenteringConfig.defaultSpan,
-            )
-        }
-    }
-
     @MainActor
-    private func loadVehiclesForAllAccounts() async {
-        guard !isLoading else { return }
+    private func loadVehiclesForAllAccounts(automatic: Bool = false) async {
+        guard !isLoading, !BetterBlueApp.offlineReview else { return }
         unboundAccounts.removeAll()
         let wasEmpty = await MainActor.run {
             isLoading = true
@@ -1195,8 +1248,10 @@ extension MainView {
         var latestError: APIError?
 
         for account in accounts {
+            if automatic && account.requiresChinaManualRefresh { continue }
             do {
                 try await account.initialize(modelContext: modelContext)
+                if automatic && account.requiresChinaManualRefresh { continue }
                 try await account.loadVehicles(modelContext: modelContext)
                 if account.brandEnum == .kia, account.regionEnum == .china, account.safeVehicles.isEmpty {
                     unboundAccounts.insert(account.id)
@@ -1223,18 +1278,12 @@ extension MainView {
             } else {
                 lastError = latestError
             }
-        }
-
-        await MainActor.run {
-            if wasEmpty {
-                centerOnFirstAvailableVehicle(
-                    reason: "vehicles loaded (previously empty)",
-                )
+            // A late load must never switch the control target to a different car with GPS.
+            if wasEmpty, currentVehicle != nil {
+                updateMapRegion(reason: "vehicles loaded (previously empty)")
             }
         }
     }
-
-
 }
 
 #Preview {

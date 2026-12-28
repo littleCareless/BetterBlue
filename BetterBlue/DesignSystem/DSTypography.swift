@@ -2,7 +2,7 @@
 //  DSTypography.swift
 //  BetterBlue
 //
-//  Type roles, all in the rounded design. Numbers are the loudest thing
+//  Type roles for native text and stable numeric readouts. Numbers are the loudest thing
 //  on a vehicle screen, so there is one oversized role for them
 //  (`metric`) and everything else stays small and quiet. Sizes are
 //  literal rather than Dynamic Type styles because the sheet's layout is
@@ -13,10 +13,10 @@
 import SwiftUI
 
 enum DSTypography {
-    /// Range / charge number in a metric card. 48pt, rounded, semibold.
-    static let metric = Font.system(size: 48, weight: .semibold, design: .rounded)
+    /// Range / charge number in a metric card. 48pt.
+    static let metric = Font.system(size: 48, weight: .medium).monospacedDigit()
     /// A smaller metric (secondary column, inline stat). 32pt.
-    static let metricSmall = Font.system(size: 32, weight: .semibold, design: .rounded)
+    static let metricSmall = Font.system(size: 32, weight: .medium).monospacedDigit()
     /// A unit or percent sign beside a metric.
     static let unit = Font.body.weight(.medium)
     /// Screen and card titles. 22pt bold.

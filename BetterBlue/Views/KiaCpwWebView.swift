@@ -36,7 +36,20 @@ struct KiaCpwSettingsView: View {
         ])
     ]
 
+    private var canUseSettings: Bool {
+        vehicle.isLive && vehicle.account?.id == vehicle.accountId && vehicle.account?.canUseChinaServices == true
+    }
+
     var body: some View {
+        if canUseSettings {
+            editor.id(vehicle.id)
+        } else {
+            ContentUnavailableView("用户设定不可用", systemImage: "slider.horizontal.3",
+                                   description: Text("请在已绑定的起亚中国车辆中查看。"))
+        }
+    }
+
+    private var editor: some View {
         DSList {
             if loading && snapshot == nil {
                 Section { ProgressView("正在读取车辆设定…") }
@@ -253,6 +266,7 @@ struct KiaCpwSettingsView: View {
     }
 
     private func restore() -> Bool {
+        guard canUseSettings else { return false }
         if let cached = vehicle.offlinePages.load("cpw", as: KiaCPWSettings.self),
            !cached.value.rows.isEmpty {
             #if DEBUG
@@ -264,8 +278,9 @@ struct KiaCpwSettingsView: View {
             loading = false
             return true
         }
-        let url = URL.documentsDirectory.appendingPathComponent("k5-cpw-native-check.json")
-        if vehicle.isK5, let data = try? Data(contentsOf: url), let old = KiaCPWSettings.LocalHistory(data: data) {
+        // An unscoped export cannot identify the car it came from.
+        if vehicle.isK5, let data = vehicle.offlinePages.load("cpw-report", as: Data.self)?.value,
+           let old = KiaCPWSettings.LocalHistory(data: data) {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-AuditPassiveReads") { NSLog("[K5Cache] historical rows %d", old.rows.count) }
             #endif
@@ -286,7 +301,7 @@ struct KiaCpwSettingsView: View {
     }
 
     private func load(forceProfile: Bool = false) async {
-        guard !saving, !loading else { return }
+        guard canUseSettings, !saving, !loading else { return }
         loading = true
         defer { loading = false }
         guard let account = vehicle.account else {
@@ -323,7 +338,7 @@ struct KiaCpwSettingsView: View {
     }
 
     private func save() async {
-        guard !saving, !draft.isEmpty, !mustRefresh, let snapshot, let account = vehicle.account else { return }
+        guard canUseSettings, !saving, !draft.isEmpty, !mustRefresh, let snapshot, let account = vehicle.account else { return }
         saving = true
         defer { saving = false }
         do {
@@ -368,6 +383,7 @@ struct KiaCpwSettingsView: View {
             "rows": rows
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else { return }
+        vehicle.offlinePages.save(data, as: "cpw-report")
         try? data.write(to: URL.documentsDirectory.appendingPathComponent("k5-cpw-native-check.json"), options: .atomic)
     }
     #endif

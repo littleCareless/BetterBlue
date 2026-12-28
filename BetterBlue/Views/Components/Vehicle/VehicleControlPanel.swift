@@ -123,7 +123,7 @@ struct VehicleControlPanel: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .disabled(disabled)
         .opacity(disabled && !isRunning ? 0.45 : 1)
         .accessibilityLabel(cmd.title)

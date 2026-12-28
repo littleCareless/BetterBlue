@@ -31,7 +31,9 @@ struct WidgetButtonSettings: View {
             } footer: {
                 Text("各尺寸默认跟随控车首页前四个操作。关闭「跟随首页操作」后，下方设置生效。长按桌面小组件，选择「编辑小组件」可单独调整各位置的动作与颜色。隐藏后其余按钮自动排列。")
             }
-        }.navigationTitle("桌面小组件按钮")
+        }
+        .navigationTitle("桌面小组件按钮")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -41,12 +43,15 @@ private struct WidgetSlotToggle: View {
 
     init(slot: Int) {
         self.slot = slot
-        _visible = AppStorage(wrappedValue: true, "widget.slot.\(slot).visible", store: UserDefaults(suiteName: AppIdentifiers.appGroup))
+        _visible = AppStorage(wrappedValue: true, "widget.slot.\(slot).visible", store: AppPreferences.widgetStore)
     }
 
     var body: some View {
         Toggle("显示按钮 \(slot)", isOn: $visible)
-            .onChange(of: visible) { WidgetCenter.shared.reloadAllTimelines() }
+            .onChange(of: visible) {
+                guard !BBAccount.offlineReview else { return }
+                WidgetCenter.shared.reloadAllTimelines()
+            }
     }
 }
 
@@ -58,13 +63,16 @@ struct SettingsView: View {
             switch self {
             case .all: "设置"
             case .accounts: "账号管理"
-            case .vehicles: "车辆管理"
-            case .preferences: "应用设置"
+            case .vehicles: "车辆列表"
+            case .preferences: "应用偏好设置"
             }
         }
     }
 
     var scope: Scope = .all
+    // A push from MoreView already has a navigation container and a back button.
+    var embedded = false
+    private var isStandalone: Bool { scope == .all && !embedded }
 
     @Environment(\.modelContext) private var modelContext
     @Query private var accounts: [BBAccount]
@@ -80,6 +88,7 @@ struct SettingsView: View {
     @State private var clearDataResult: String?
     @State private var showingLiveActivitiesInfo = false
     @State private var showingExportSheet = false
+    @State private var vehicleChangeFailed = false
 
     @ViewBuilder
     private var vehicleSection: some View {
@@ -89,18 +98,40 @@ struct SettingsView: View {
                     NavigationLink(destination: VehicleInfoView(
                         bbVehicle: bbVehicle,
                     )) {
-                        DSInfoRow(bbVehicle.displayName, value: bbVehicle.vin, symbol: "car.side")
+                        let simulated = bbVehicle.account?.id == bbVehicle.accountId
+                            && bbVehicle.account?.isSimulatedAccount == true
+                        DSInfoRow(simulated ? "模拟车 · \(bbVehicle.displayName)" : bbVehicle.displayName,
+                                  value: bbVehicle.vin, symbol: "car.side", active: simulated)
                     }
                 }
                 .onMove(perform: moveVehicles)
                 .onDelete(perform: hideVehicles)
             } header: {
-                Text("车辆")
+                Text("车辆（\(displayedVehicles.count)）")
+            } footer: {
+                Text("轻点车辆查看资料。编辑可调整顺序或隐藏车辆。\(restoreHint)")
             }
         }
         if displayedVehicles.isEmpty, scope == .vehicles {
-            ContentUnavailableView("暂无车辆", systemImage: "car.side")
+            ContentUnavailableView {
+                Label("暂无可显示的车辆", systemImage: "car.side")
+            } description: {
+                Text(restoreHint)
+            } actions: {
+                NavigationLink("账号管理") { SettingsView(scope: .accounts) }
+                    .buttonStyle(.glass)
+            }
         }
+    }
+
+    private var restoreHint: String {
+        guard accounts.contains(where: \.isSimulatedAccount) else {
+            return "已隐藏的车辆可在该账号的「登录凭据与会话」中恢复。"
+        }
+        if accounts.allSatisfy(\.isSimulatedAccount) {
+            return "隐藏的模拟车可在「模拟账号管理」中恢复。"
+        }
+        return "隐藏的模拟车可在「模拟账号管理」中恢复，真实车辆可在所属账号的「登录凭据与会话」中恢复。"
     }
 
     private struct AccountManagementRow: View {
@@ -112,7 +143,11 @@ struct SettingsView: View {
             NavigationLink {
                 AccountInfoView(account: account)
             } label: {
-                DSInfoRow(account.username, value: account.brandEnum.displayName, symbol: "person")
+                if account.isSimulatedAccount {
+                    DSInfoRow("模拟账号", value: account.simulationNumber, symbol: "person.crop.circle", active: true)
+                } else {
+                    DSInfoRow(account.username, value: account.brandEnum.displayName, symbol: "person")
+                }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 // The swipe only asks for confirmation. A destructive swipe
@@ -120,15 +155,19 @@ struct SettingsView: View {
                 Button {
                     confirmingLogout = true
                 } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                    Label(account.removalActionTitle, systemImage: account.isSimulatedAccount
+                          ? "trash" : "rectangle.portrait.and.arrow.right")
                 }
                 .tint(.red)
             }
-            .confirmationDialog("退出登录？", isPresented: $confirmingLogout, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) { onLogout(account) }
+            .confirmationDialog(account.isSimulatedAccount ? "移除模拟账号？" : "退出登录？",
+                                isPresented: $confirmingLogout, titleVisibility: .visible) {
+                Button(account.removalActionTitle, role: .destructive) { onLogout(account) }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将删除该账号及其车辆数据，并从钥匙串清除登录凭证。")
+                Text(account.isSimulatedAccount
+                     ? account.simulationRemovalMessage
+                     : "将删除该账号及其车辆数据，并从钥匙串清除登录凭证。")
             }
         }
     }
@@ -138,19 +177,15 @@ struct SettingsView: View {
             ForEach(accounts) { account in
                 AccountManagementRow(account: account, onLogout: logout)
             }
-        } header: {
-            HStack {
-                Text("账号")
-                Spacer()
-                NavigationLink {
-                    AddAccountView()
-                } label: {
-                    Text("添加账号")
-                        .expandedTapTarget()
-                }
-                .font(.caption)
-                .foregroundStyle(DSColor.accent)
+            NavigationLink {
+                AddAccountView()
+            } label: {
+                Label("添加账号", systemImage: "person.badge.plus")
+                    .foregroundStyle(DSColor.accent)
+                    .frame(minHeight: 44)
             }
+        } header: {
+            Text("账号")
         }
     }
 
@@ -164,27 +199,19 @@ struct SettingsView: View {
             }
             NavigationLink("桌面小组件按钮") { WidgetButtonSettings() }
             Toggle("小组件通知", systemImage: "bell", isOn: $appSettings.notificationsEnabled)
-            Toggle(isOn: $appSettings.liveActivitiesEnabled) {
-                HStack(spacing: 6) {
-                    Text("实时活动")
-                    Button {
-                        showingLiveActivitiesInfo = true
-                    } label: {
-                        Text("测试版")
-                            .font(.caption2)
-                            .fontWeight(.bold)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(DSColor.accent)
-                            .foregroundColor(DSColor.textOnAccent)
-                            .clipShape(Capsule())
-                            .expandedTapTarget()
-                    }
-                    .buttonStyle(.plain)
-                }
+            Toggle("实时活动", systemImage: "waveform", isOn: $appSettings.liveActivitiesEnabled)
+            Button {
+                showingLiveActivitiesInfo = true
+            } label: {
+                Label("了解实时活动测试版", systemImage: "info.circle")
+                    .frame(minHeight: 44)
             }
         } header: {
             Text("小组件设置")
+        } footer: {
+            if BBAccount.offlineReview {
+                Text("隔离模拟中的设置只用于本次预览，不会同步到桌面、手表或 iCloud。")
+            }
         }
 
         Section {
@@ -208,12 +235,6 @@ struct SettingsView: View {
             Toggle("调试模式", isOn: $appSettings.debugModeEnabled)
 
             if appSettings.debugModeEnabled {
-                #if DEBUG
-                    NavigationLink("地图居中调试") {
-                        MapCenteringDebugView()
-                    }
-                #endif
-
                 DSNavigationLink("网络日志", systemImage: "doc.text") {
                     HTTPLogView()
                 }
@@ -224,17 +245,6 @@ struct SettingsView: View {
 
             }
 
-            Button("清除所有数据") {
-                showingClearDataAlert = true
-            }
-            .foregroundColor(.red)
-
-            if let result = clearDataResult {
-                Text(result)
-                    .font(.caption)
-                    .foregroundColor(result.contains("Error") ? .red : .green)
-            }
-
             Button("导出调试数据") {
                 showingExportSheet = true
             }
@@ -242,7 +252,7 @@ struct SettingsView: View {
             // Outside debug mode on purpose: it's how a tester whose
             // app froze and was killed — no crash log for TestFlight
             // to attach — can still send the hang's call stack.
-            let systemReports = SystemDiagnostics.shared.reportURLs
+            let systemReports = BBAccount.offlineReview ? [] : SystemDiagnostics.shared.reportURLs
             if !systemReports.isEmpty {
                 ShareLink(items: systemReports) {
                     Text("分享崩溃报告（\(systemReports.count)）")
@@ -250,6 +260,8 @@ struct SettingsView: View {
             }
         } header: {
             Text("调试设置")
+        } footer: {
+            DebugExportScopeNotice(accounts: accounts)
         }
 
         if scope == .all {
@@ -260,45 +272,14 @@ struct SettingsView: View {
             }
         }
 
-        // About section with version and GitHub links
+        // Version and build information
         Section {
             if let version = Bundle.main.releaseVersionNumber, let build = Bundle.main.buildVersionNumber {
-                HStack {
-                    Label("版本号", systemImage: "calendar")
-                    Spacer()
-                    Text(version)
-                }
-                HStack {
-                    Label("构建号", systemImage: "swift")
-                    Spacer()
-                    Text(build)
-                }
-            }
-
-            Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlue")!) {
-                Label("应用源码", systemImage: "location.app")
-            }
-
-            Link(destination: URL(string: "https://github.com/schmidtwmark/BetterBlueKit")!) {
-                Label("客户端源码", systemImage: "apple.terminal")
+                DSInfoRow("版本号", value: version, symbol: "calendar")
+                DSInfoRow("构建号", value: build, symbol: "swift")
             }
         } header: {
             Text("关于")
-        }
-
-        Section {
-            Link(destination: URL(string: "https://apps.apple.com/qa/developer/mark-schmidt/id1502505700")!) {
-                Label("我的其他应用", systemImage: "storefront")
-            }
-        } header: {
-            Text("推荐")
-        } footer: {
-            let link = "[Mark Schmidt](https://markschmidt.io)"
-            if let mailLink = try? AttributedString(markdown: "Created by \(link)") {
-                Text(mailLink)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
         }
     }
 
@@ -309,15 +290,17 @@ struct SettingsView: View {
             if scope == .all || scope == .preferences { preferenceSections }
         }
         .tint(DSColor.accent)
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .toolbarBackground(.hidden, for: .tabBar)
         .navigationTitle(scope.title)
-        .navigationBarTitleDisplayMode(scope == .all ? .automatic : .inline)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if scope == .all {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("完成") { dismiss() }
+            if isStandalone {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
                 }
             }
-            if scope == .vehicles, !displayedVehicles.isEmpty {
+            if (scope == .vehicles || scope == .all), !displayedVehicles.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) { EditButton() }
             }
         }
@@ -325,11 +308,16 @@ struct SettingsView: View {
 
     var body: some View {
         Group {
-            if scope == .all {
-                NavigationView { settingsList }
+            if isStandalone {
+                NavigationStack { settingsList }
             } else {
                 settingsList
             }
+        }
+        .alert("未能更新车辆列表", isPresented: $vehicleChangeFailed) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("已保留原来的显示状态和排序，请重试。")
         }
         .alert("清除所有数据", isPresented: $showingClearDataAlert) {
             Button("取消", role: .cancel) {}
@@ -337,10 +325,7 @@ struct SettingsView: View {
                 clearAllData()
             }
         } message: {
-            Text(
-                "这将永久删除所有账号、车辆、调试" +
-                    "configurations, and other app data. This action cannot be undone.",
-            )
+            Text("这将永久删除所有账号、车辆、调试配置及其他应用数据。此操作无法撤销。")
         }
         .sheet(isPresented: $showingLiveActivitiesInfo) {
             LiveActivitiesInfoSheet()
@@ -351,11 +336,7 @@ struct SettingsView: View {
     }
 
     private func logout(_ account: BBAccount) {
-        for vehicle in account.safeVehicles {
-            CommandCompletionWatcher.cancel(vin: vehicle.vin)
-        }
-        ProfileAvatarCache.shared.clearAll()
-        UserCenterIdentity.clearCache(accountId: account.id)
+        account.clearProfileSession()
         Task { @MainActor in
             await BBAccount.logoutAndRemoveAccount(account, modelContext: modelContext)
         }
@@ -363,6 +344,7 @@ struct SettingsView: View {
 
     private func deleteAccounts(offsets: IndexSet) {
         for index in offsets {
+            accounts[index].clearProfileSession()
             BBAccount.removeAccount(accounts[index], modelContext: modelContext)
         }
     }
@@ -373,9 +355,11 @@ struct SettingsView: View {
 
     private func moveVehicles(from source: IndexSet, to destination: Int) {
         var vehicles = Array(displayedVehicles)
+        guard source.allSatisfy(vehicles.indices.contains), (0...vehicles.count).contains(destination),
+              vehicles.allSatisfy({ $0.isLive && !$0.isHidden }) else { return }
         vehicles.move(fromOffsets: source, toOffset: destination)
 
-        // Update sort orders based on new positions
+        let previous = vehicles.map(\.sortOrder)
         for (index, vehicle) in vehicles.enumerated() {
             vehicle.sortOrder = index
         }
@@ -383,19 +367,24 @@ struct SettingsView: View {
         do {
             try modelContext.save()
         } catch {
+            for (vehicle, old) in zip(vehicles, previous) { vehicle.sortOrder = old }
+            vehicleChangeFailed = true
             BBLogger.error(.app, "SettingsView: Failed to update vehicle order: \(error)")
         }
     }
 
     private func hideVehicles(offsets: IndexSet) {
-        for index in offsets {
-            let bbVehicle = displayedVehicles[index]
-            bbVehicle.isHidden = true
-            do {
-                try modelContext.save()
-            } catch {
-                BBLogger.error(.app, "SettingsView: Failed to hide vehicle: \(error)")
-            }
+        let rows = displayedVehicles
+        guard offsets.allSatisfy(rows.indices.contains) else { return }
+        let targets = offsets.map { rows[$0] }
+        guard targets.allSatisfy({ $0.isLive && !$0.isHidden }) else { return }
+        for car in targets { car.isHidden = true }
+        do {
+            try modelContext.save()
+        } catch {
+            for car in targets { car.isHidden = false }
+            vehicleChangeFailed = true
+            BBLogger.error(.app, "SettingsView: Failed to hide vehicle: \(error)")
         }
     }
 
@@ -441,6 +430,18 @@ struct SettingsView: View {
 
 // MARK: - Debug Export Sheet
 
+private struct DebugExportScopeNotice: View {
+    let accounts: [BBAccount]
+
+    var body: some View {
+        if accounts.contains(where: \.isSimulatedAccount), accounts.contains(where: { !$0.isSimulatedAccount }) {
+            Text("调试导出包含所有真实账号和模拟账号、关联车辆（含隐藏车辆）及相关网络日志。即使当前选中模拟车，也请在分享前检查内容。")
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private enum ExportMode: String, CaseIterable {
     case redacted = "Redacted"
     case raw = "Unredacted"
@@ -462,7 +463,7 @@ private struct DebugExportSheet: View {
     }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Group {
                 if exportData == nil {
                     VStack(spacing: 16) {
@@ -473,6 +474,8 @@ private struct DebugExportSheet: View {
                     }
                 } else {
                     ScrollView {
+                        DebugExportScopeNotice(accounts: accounts)
+                            .padding(.horizontal)
                         Text(displayedContent)
                             .font(.system(.caption, design: .monospaced))
                             .padding()
@@ -495,7 +498,7 @@ private struct DebugExportSheet: View {
                     ToolbarItem(placement: .principal) {
                         Picker("导出模式", selection: $exportMode) {
                             ForEach(ExportMode.allCases, id: \.self) { mode in
-                                Text(mode.rawValue).tag(mode)
+                                Text(mode == .redacted ? "已脱敏" : "原始数据").tag(mode)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -507,6 +510,7 @@ private struct DebugExportSheet: View {
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .accessibilityLabel(exportMode == .redacted ? "分享脱敏数据" : "分享原始数据")
                     }
                 }
             }
@@ -530,7 +534,7 @@ private struct LiveActivitiesInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     // Header
@@ -563,12 +567,7 @@ private struct LiveActivitiesInfoSheet: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         Text("为何是测试版？").font(.headline)
-                        Text(
-                            "实时活动目前为测试功能。" +
-                            "Supporting push notifications in this way requires paying for " +
-                            "cloud server time. If this feature ends up being too expensive " +
-                            "to maintain, I will likely disable it."
-                        )
+                        Text("实时活动依赖云服务器推送。如果运行成本过高，这项测试功能可能会停用。")
                         .foregroundColor(.secondary)
                     }
 
@@ -581,15 +580,15 @@ private struct LiveActivitiesInfoSheet: View {
                         VStack(alignment: .leading, spacing: 8) {
                             PrivacyBullet(
                                 icon: "checkmark.circle.fill",
-                                text: "No vehicle information is sent to the backend"
+                                text: "不向实时活动后端发送车辆信息"
                             )
                             PrivacyBullet(
                                 icon: "checkmark.circle.fill",
-                                text: "No account credentials leave your device"
+                                text: "不向实时活动后端发送账号凭据"
                             )
                             PrivacyBullet(
                                 icon: "checkmark.circle.fill",
-                                text: "Only your device's push token is stored"
+                                text: "实时活动后端仅保存本机推送令牌"
                             )
                             PrivacyBullet(
                                 icon: "checkmark.circle.fill",

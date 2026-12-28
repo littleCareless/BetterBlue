@@ -28,6 +28,46 @@ extension View {
     }
 }
 
+#if os(iOS)
+/// Both local crops have the same centre point and blank blue placeholder.
+/// Use a neutral model label in the photo, independent of plate or VIN data.
+struct K5FactoryImage: View {
+    var compactCrop = false
+
+    var body: some View {
+        if let image = UIImage(named: compactCrop ? "WidgetK5" : "dl3c_ABP") {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .overlay {
+                    GeometryReader { proxy in
+                        let width: CGFloat = compactCrop ? 570 : 940
+                        let scale = min(proxy.size.width / width, proxy.size.height / 380)
+                        // Centre in the original 940 × 380 crop is (402.5, 235.5).
+                        let shape = RoundedRectangle(cornerRadius: 4 * scale)
+                        shape.fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.055)],
+                                                  startPoint: .top, endPoint: .bottom))
+                            .overlay(shape.strokeBorder(.white.opacity(0.32), lineWidth: 1.3 * scale))
+                            .overlay {
+                                Text(verbatim: "K5")
+                                    .font(.system(size: max(1, 21 * scale), weight: .semibold).italic())
+                                    .tracking(1.5 * scale)
+                                    .foregroundStyle(.white)
+                                    .fixedSize()
+                            }
+                            .frame(width: 88 * scale, height: 34 * scale)
+                            .position(x: proxy.size.width / 2 - 67.5 * scale, y: proxy.size.height / 2 + 45.5 * scale)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+        } else {
+            Image(systemName: "car.side.fill").resizable().scaledToFit()
+        }
+    }
+}
+#endif
+
 // MARK: - Tap targets
 
 enum TapTarget {

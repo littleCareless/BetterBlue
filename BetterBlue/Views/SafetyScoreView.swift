@@ -11,22 +11,96 @@ struct SafetyScoreView: View {
     @State private var scoreError: String?
     @State private var historyError: String?
     @State private var loading = false
-    @State private var showHours = false
+    @State private var metric: Metric = .distance
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private enum Metric: String, CaseIterable {
+        case distance = "行驶里程"
+        case hours = "行驶时长"
+        case braking = "急刹车"
+        case acceleration = "急加速"
+        case cornering = "急转弯"
+        case risky = "危险驾驶"
+
+        var unit: String {
+            switch self {
+            case .distance: "km"
+            case .hours: "小时"
+            default: ""
+            }
+        }
+
+        func value(in month: KiaNccwService.Month) -> Double? {
+            switch self {
+            case .distance: month.distance
+            case .hours: month.hours
+            case .braking: month.hardBraking
+            case .acceleration: month.hardAcceleration
+            case .cornering: month.hardCornering
+            case .risky: month.riskyDriving
+            }
+        }
+    }
+
+    private var samples: [DSComparisonChart.Sample] {
+        history.compactMap { month in
+            guard let value = metric.value(in: month), value.isFinite, value >= 0 else { return nil }
+            return .init(id: month.id, label: ChinaDisplayTime.month(month.label), value: value)
+        }
+    }
+
+    private var comparison: some View {
+        let valid = samples
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            Picker("统计指标", selection: $metric) {
+                ForEach(Metric.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+            .tint(DSColor.accent)
+            if valid.count >= 2 {
+                DSComparisonChart(samples: valid, unit: metric.unit.isEmpty ? metric.rawValue : metric.unit)
+                    .id(metric)
+            } else {
+                Label("至少需要两个月的有效数据才能对比", systemImage: "chart.bar")
+                    .font(.subheadline).foregroundStyle(DSColor.textSecondary)
+            }
+            if valid.count < history.count {
+                Text("有 \(history.count - valid.count) 个月的\(metric.rawValue)缺失或异常，未计入对比。")
+                    .font(.footnote).foregroundStyle(DSColor.textSecondary)
+            }
+        }
+        .padding(.vertical, DSSpacing.xs)
+    }
+
+    private func scoreHeader(_ report: KiaNccwService.DrivingScore) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Label(report.reportMonth.map(ChinaDisplayTime.month) ?? "评分", systemImage: "shield.checkered")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let score = report.score, score.isFinite, score >= 0 {
+                Text(format(score))
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .monospacedDigit().foregroundStyle(DSColor.accent)
+            } else {
+                Text("暂无评分").font(.subheadline).foregroundStyle(DSColor.textSecondary)
+            }
+        }
+        .padding(.vertical, DSSpacing.xs)
+        .accessibilityElement(children: .combine)
+    }
 
     var body: some View {
         DSList {
             Section("安全驾驶评分") {
                 queryStatus(date: scoreDate, error: scoreError)
                 if let score {
-                    HStack {
-                        Label(score.reportMonth.map(ChinaDisplayTime.month) ?? "评分", systemImage: "shield.checkered")
-                        Spacer()
-                        Text(format(score.score))
-                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                            .monospacedDigit()
-                    }
-                    .foregroundStyle(DSColor.accent)
-                    .padding(.vertical, 6)
+                    scoreHeader(score)
                     DSInfoRow("用户百分位", value: format(score.userPercentile, suffix: "%"))
                     DSInfoRow("车辆百分位", value: format(score.vehiclePercentile, suffix: "%"))
                     DSInfoRow("参与统计人数", value: format(score.driverCount))
@@ -39,20 +113,10 @@ struct SafetyScoreView: View {
             }
             Section("月度对比") {
                 if history.count > 1 {
-                    VStack {
-                        Picker("统计指标", selection: $showHours) {
-                            Text("行驶里程").tag(false)
-                            Text("行驶时长").tag(true)
-                        }.pickerStyle(.segmented)
-                        DSComparisonChart(samples: history.compactMap { month in
-                            guard let value = showHours ? month.hours : month.distance else { return nil }
-                            return .init(id: month.id, label: ChinaDisplayTime.month(month.label), value: value)
-                        }, unit: showHours ? "小时" : "km")
-                    }
-                    .padding(.vertical, 6)
+                    comparison
                 } else {
                     Label("至少需要两个月的记录才能对比", systemImage: "chart.bar")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DSColor.textSecondary)
                 }
             }
             KiaPageReadings(vehicle, .score)
@@ -63,13 +127,17 @@ struct SafetyScoreView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(history) { month in
-                    DisclosureGroup(ChinaDisplayTime.month(month.label)) {
+                    DisclosureGroup {
                         DSInfoRow("行驶时间", value: format(month.hours, suffix: " 小时"))
                         DSInfoRow("行驶距离", value: format(month.distance, suffix: " km"))
                         DSInfoRow("急刹车", value: format(month.hardBraking))
                         DSInfoRow("急加速", value: format(month.hardAcceleration))
                         DSInfoRow("急转弯", value: format(month.hardCornering))
                         DSInfoRow("危险驾驶", value: format(month.riskyDriving))
+                    } label: {
+                        DSInfoRow(ChinaDisplayTime.month(month.label),
+                                  value: metric.rawValue + " " + format(metric.value(in: month), suffix: metric.unit.isEmpty ? "" : " " + metric.unit),
+                                  symbol: "calendar")
                     }
                 }
             }
@@ -80,7 +148,7 @@ struct SafetyScoreView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if loading {
-                    ProgressView()
+                    ProgressView().accessibilityLabel("正在查询驾驶洞察")
                 } else {
                     Button("刷新驾驶洞察", systemImage: "arrow.clockwise") { Task { await load() } }
                 }
@@ -104,12 +172,14 @@ struct SafetyScoreView: View {
             Text("查询时间 · " + ChinaDisplayTime.record(date)).font(.caption).foregroundStyle(.secondary)
         }
         if let error {
-            Text(error).font(.caption).foregroundStyle(.secondary)
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(DSColor.warning)
         }
     }
 
     private func format(_ value: Double?, suffix: String = "") -> String {
-        value.map { $0.formatted(.number.precision(.fractionLength(0...2))) + suffix } ?? "—"
+        guard let value, value.isFinite, value >= 0, suffix != "%" || value <= 100 else { return "—" }
+        return value.formatted(.number.precision(.fractionLength(0...2))) + suffix
     }
 
     private func load() async {

@@ -18,18 +18,18 @@ enum UserCenterIdentity {
 
     /// 个人信息页展示的「使用者名称」，云端同步成功后缓存。
     static func cachedDisplayName(accountId: UUID) -> String? {
-        let value = UserDefaults.standard.string(forKey: displayNameKey(accountId))?
+        let value = AppPreferences.local.string(forKey: displayNameKey(accountId))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return value?.isEmpty == false ? value : nil
     }
 
     static func cache(_ profile: KiaUserProfile, accountId: UUID) {
         guard let name = profile.displayName else { return }
-        UserDefaults.standard.set(name, forKey: displayNameKey(accountId))
+        AppPreferences.local.set(name, forKey: displayNameKey(accountId))
     }
 
     static func clearCache(accountId: UUID) {
-        UserDefaults.standard.removeObject(forKey: displayNameKey(accountId))
+        AppPreferences.local.removeObject(forKey: displayNameKey(accountId))
     }
 
     /// 与个人信息页「用户名」一致的脱敏显示。

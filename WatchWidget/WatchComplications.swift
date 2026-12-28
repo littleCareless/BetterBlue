@@ -10,6 +10,69 @@ import SwiftData
 import SwiftUI
 import WidgetKit
 
+@MainActor
+enum WatchVehicleSelection {
+    static func key(_ car: BBVehicle) -> String {
+        "v2|\(car.accountId.uuidString)|\(car.id.uuidString)"
+    }
+
+    static func available(_ car: BBVehicle) -> Bool {
+        !car.isDeleted && car.modelContext != nil && !car.isHidden &&
+            car.account?.isDeleted == false && car.account?.modelContext === car.modelContext &&
+            car.account?.id == car.accountId
+    }
+
+    static func resolve(_ selected: String?, among cars: [BBVehicle]) -> BBVehicle? {
+        guard let selected, !selected.isEmpty else { return cars.first(where: { available($0) }) }
+        let matches = cars.filter {
+            selected.hasPrefix("v2|") ? selected == key($0) : $0.vin == selected
+        }
+        guard matches.count == 1, let car = matches.first, available(car) else { return nil }
+        return car
+    }
+}
+
+// Shared by the watch page and complications. Only vehicle reports date a
+// China snapshot. A successful cache read can still return an old report.
+struct WatchReadings {
+    let reportedAt: Date?
+    let engineOn: Bool?
+    let range: String?
+    let fuel: Double?
+
+    @MainActor
+    init(_ vehicle: BBVehicle, unit: Distance.Units) {
+        reportedAt = vehicle.account?.requiresChinaManualRefresh == true ? vehicle.syncDate : vehicle.lastUpdated
+        engineOn = vehicle.engineOn
+        let gas = vehicle.gasRange
+        if let value = gas?.percentage, value.isFinite, (0...100).contains(value) {
+            fuel = value
+        } else {
+            fuel = nil
+        }
+        if let distance = gas?.range, distance.length.isFinite, distance.length > 0 {
+            range = distance.units.format(distance.length, to: unit)
+        } else {
+            range = nil
+        }
+    }
+
+    func presence(at date: Date) -> VehiclePresence {
+        VehiclePresenceResolver.presence(lastReportedAt: reportedAt, engineOn: engineOn, now: date)
+    }
+}
+
+extension VehiclePresence {
+    var watchWarning: String? {
+        switch self {
+        case .live: nil
+        case .unknown: "时间未知"
+        case .stale: "车况已过期"
+        case .offline: "长时间未更新"
+        }
+    }
+}
+
 // MARK: - Timeline Entry and Provider
 
 struct WatchComplicationEntry: TimelineEntry {
@@ -17,6 +80,21 @@ struct WatchComplicationEntry: TimelineEntry {
     let vehicleName: String?
     let rangeText: String?
     let fuelPercentage: Double?
+    var reportedAt: Date?
+    var engineOn: Bool?
+    var presence: VehiclePresence {
+        VehiclePresenceResolver.presence(lastReportedAt: reportedAt, engineOn: engineOn, now: date)
+    }
+    var warning: String? { vehicleName == nil ? nil : presence.watchWarning }
+    var percentText: String? {
+        guard let fuelPercentage, (0...100).contains(fuelPercentage) else { return nil }
+        return "\(Int(fuelPercentage.rounded()))%"
+    }
+    var summary: String {
+        guard let vehicleName else { return "驰弦，暂无车辆" }
+        return [vehicleName, warning, "油量" + (percentText ?? "未知"), "续航" + (rangeText ?? "未知")]
+            .compactMap { $0 }.joined(separator: "，")
+    }
     /// User-selected ring tint; `.automatic` follows the watch face.
     var tint: WatchComplicationColor = .automatic
 
@@ -26,6 +104,7 @@ struct WatchComplicationEntry: TimelineEntry {
         let vehicleName: String?
         let rangeText: String?
         let fuelPercentage: Double?
+        let presence: VehiclePresence
         let tint: WatchComplicationColor
     }
 
@@ -34,6 +113,7 @@ struct WatchComplicationEntry: TimelineEntry {
             vehicleName: vehicleName,
             rangeText: rangeText,
             fuelPercentage: fuelPercentage,
+            presence: presence,
             tint: tint
         )
     }
@@ -43,9 +123,10 @@ struct WatchComplicationProvider: TimelineProvider {
     func placeholder(in context: Context) -> WatchComplicationEntry {
         WatchComplicationEntry(
             date: Date(),
-            vehicleName: "Vehicle",
-            rangeText: "-- mi",
-            fuelPercentage: 75
+            vehicleName: "凯酷",
+            rangeText: "328 km",
+            fuelPercentage: 58,
+            reportedAt: Date()
         )
     }
 
@@ -60,7 +141,19 @@ struct WatchComplicationProvider: TimelineProvider {
         Task { @MainActor in
             let entry = await fetchEntry()
             let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: Date())!
-            let timeline = Timeline(entries: [entry], policy: .after(nextUpdate))
+            // Change the caption locally without moving the existing reload.
+            var entries = [entry]
+            if let flip = VehiclePresenceResolver.nextTransitionDate(
+                lastReportedAt: entry.reportedAt, engineOn: entry.engineOn, now: entry.date,
+                horizon: nextUpdate.timeIntervalSince(entry.date)
+            ) {
+                entries.append(WatchComplicationEntry(
+                    date: flip, vehicleName: entry.vehicleName, rangeText: entry.rangeText,
+                    fuelPercentage: entry.fuelPercentage, reportedAt: entry.reportedAt,
+                    engineOn: entry.engineOn, tint: entry.tint
+                ))
+            }
+            let timeline = Timeline(entries: entries, policy: .after(nextUpdate))
             completion(timeline)
         }
     }
@@ -81,41 +174,26 @@ struct WatchComplicationProvider: TimelineProvider {
     /// after a change to decide whether a reload is worth spending.
     @MainActor
     static func entry(in context: ModelContext) throws -> WatchComplicationEntry {
-        let vehicles = try context.fetch(FetchDescriptor<BBVehicle>(
-            predicate: #Predicate { !$0.isHidden },
-            sortBy: [SortDescriptor(\.sortOrder)]
-        ))
+        let vehicles = try context.fetch(FetchDescriptor<BBVehicle>(sortBy: [SortDescriptor(\.sortOrder)]))
 
         // The watch app's Settings can pin the complication to a
         // specific vehicle; otherwise the first visible one. Live
         // read — this extension process outlives settings changes.
-        let selectedVIN = AppSettings.liveWatchComplicationVIN()
-        let vehicle = vehicles.first(where: { $0.vin == selectedVIN }) ?? vehicles.first
-        guard let vehicle else {
+        let selected = AppSettings.liveWatchComplicationSelection()
+        guard let vehicle = WatchVehicleSelection.resolve(selected, among: vehicles) else {
             return WatchComplicationEntry(date: Date(), vehicleName: nil, rangeText: nil, fuelPercentage: nil)
         }
 
-        // Live read, same reason as the VIN above: the cached
+        // Live read, same reason as the selection above: the cached
         // singleton would keep this process's launch-time unit.
-        let distanceUnit = AppSettings.liveDistanceUnit()
-        var rangeText: String?
-        var percentage: Double?
-
-        if let gasRange = vehicle.gasRange {
-            percentage = gasRange.percentage
-            if gasRange.range.length > 0 {
-                rangeText = gasRange.range.units.format(
-                    gasRange.range.length,
-                    to: distanceUnit
-                )
-            }
-        }
-
+        let readings = WatchReadings(vehicle, unit: AppSettings.liveDistanceUnit())
         return WatchComplicationEntry(
             date: Date(),
             vehicleName: vehicle.displayName,
-            rangeText: rangeText,
-            fuelPercentage: percentage,
+            rangeText: readings.range,
+            fuelPercentage: readings.fuel,
+            reportedAt: readings.reportedAt,
+            engineOn: readings.engineOn,
             tint: AppSettings.liveWatchComplicationColor()
         )
     }
@@ -129,6 +207,7 @@ struct VehicleStatusComplication: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: WatchComplicationProvider()) { entry in
             VehicleStatusComplicationView(entry: entry)
+                .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("驰弦")
         .description("查看油量与续航")
@@ -152,59 +231,55 @@ struct WatchRingGauge: View {
     let center: Center
     @Environment(\.widgetRenderingMode) private var renderingMode
 
-    /// "203 mi" → ("203", "mi") so the unit renders small under the
-    /// number inside the ring; non-splittable text passes through whole.
-    private var rangeParts: (String, String?) {
-        guard let range = entry.rangeText else { return ("--", nil) }
-        let parts = range.split(separator: " ", maxSplits: 1)
-        guard parts.count == 2 else { return (range, nil) }
-        return (String(parts[0]), String(parts[1]))
+    private var reading: some View {
+        let value = center == .percentage ? entry.percentText : entry.rangeText
+        let parts = value?.split(separator: " ", maxSplits: 1) ?? []
+        return VStack(spacing: 0) {
+            Text(String(parts.first ?? "—"))
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .minimumScaleFactor(0.7)
+            if parts.count == 2 {
+                Text(String(parts[1])).font(.system(size: 10, weight: .medium))
+            }
+        }.lineLimit(1)
     }
 
     var body: some View {
-        if let percentage = entry.fuelPercentage {
-            gauge(percentage)
-        } else {
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: "car.fill")
-                    .font(.title2)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func gauge(_ percentage: Double) -> some View {
-        let base = Gauge(value: percentage, in: 0 ... 100) {
-            EmptyView()
-        } currentValueLabel: {
-            switch center {
-            case .percentage:
-                Text("\(Int(percentage.rounded()))%")
-                    .font(.system(.body, design: .rounded))
-                    .minimumScaleFactor(0.6)
-            case .range:
-                let (value, unit) = rangeParts
-                VStack(spacing: 0) {
-                    Text(value)
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .minimumScaleFactor(0.5)
-                    if let unit {
-                        Text(unit.uppercased())
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+        Group {
+            if let percentage = entry.fuelPercentage {
+                let ring = Gauge(value: percentage, in: 0...100) {
+                    EmptyView()
+                } currentValueLabel: {
+                    reading
+                }
+                .gaugeStyle(.accessoryCircularCapacity)
+                .widgetAccentable()
+                if renderingMode == .fullColor, let color = entry.tint.color {
+                    ring.tint(color)
+                } else {
+                    ring
+                }
+            } else {
+                ZStack {
+                    AccessoryWidgetBackground()
+                    if entry.vehicleName == nil {
+                        Image(systemName: "car.fill")
+                    } else {
+                        reading
                     }
                 }
             }
         }
-        .gaugeStyle(.accessoryCircularCapacity)
-        .widgetAccentable()
-
-        if renderingMode == .fullColor, let tint = entry.tint.color {
-            base.tint(tint)
-        } else {
-            base
+        .overlay(alignment: .topTrailing) {
+            if entry.warning != nil {
+                Image(systemName: entry.presence == .unknown ? "questionmark.circle.fill" : "clock.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .background(.black, in: Circle())
+                    .foregroundStyle(.white)
+            }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.summary)
     }
 }
 
@@ -213,52 +288,39 @@ struct VehicleStatusComplicationView: View {
     @Environment(\.widgetFamily) var family
 
     var body: some View {
-        switch family {
-        case .accessoryCircular:
-            WatchRingGauge(entry: entry, center: .percentage)
-        case .accessoryCorner:
-            Image(systemName: "car.fill")
-                .font(.title2)
-                .widgetLabel {
-                    if let range = entry.rangeText {
-                        Text(range)
-                    } else if let name = entry.vehicleName {
-                        Text(name)
-                    } else {
-                        Text("驰弦")
-                    }
-                }
-        case .accessoryRectangular:
-            // Mirrors the iOS 2x1 lock-screen widget: percentage ring
-            // beside the vehicle name and range.
-            HStack(spacing: 10) {
+        Group {
+            switch family {
+            case .accessoryCircular:
                 WatchRingGauge(entry: entry, center: .percentage)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.vehicleName ?? "驰弦")
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let range = entry.rangeText {
-                        Text(range)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+            case .accessoryCorner:
+                Image(systemName: entry.warning == nil ? "car.fill" : "clock.fill")
+                    .font(.title2)
+                    .widgetLabel {
+                        Text(entry.rangeText ?? entry.percentText ?? entry.vehicleName ?? "驰弦")
                     }
+            case .accessoryRectangular:
+                HStack(spacing: 6) {
+                    WatchRingGauge(entry: entry, center: .percentage).frame(width: 46)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.vehicleName ?? "驰弦").font(.caption)
+                        Text(entry.rangeText ?? (entry.vehicleName == nil ? "暂无车辆" : "续航未知"))
+                            .font(.headline.monospacedDigit())
+                        if let warning = entry.warning { Text(warning).font(.caption2) }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
                 }
-                Spacer()
+            case .accessoryInline:
+                let parts = [entry.warning, entry.rangeText, entry.percentText].compactMap { $0 }
+                Label(parts.isEmpty ? entry.vehicleName ?? "驰弦" : parts.joined(separator: " · "),
+                      systemImage: entry.warning == nil ? "car.fill" : "clock.fill")
+            default:
+                Image(systemName: "car.fill")
             }
-        case .accessoryInline:
-            // Range and percentage together, dot-separated — whichever of
-            // the two is available ("250 mi · 82%", "82%", …).
-            let percentText = entry.fuelPercentage.map { "\(Int($0.rounded()))%" }
-            let parts = [entry.rangeText, percentText].compactMap(\.self)
-            if parts.isEmpty {
-                Label("驰弦", systemImage: "car.fill")
-            } else {
-                Label(parts.joined(separator: " · "), systemImage: "car.fill")
-            }
-        default:
-            Image(systemName: "car.fill")
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.summary)
     }
 }
 
@@ -278,8 +340,8 @@ struct VehicleRangeComplication: Widget {
                     Color.clear
                 }
         }
-        .configurationDisplayName("Vehicle Range")
-        .description("Battery or fuel ring with the remaining range")
+        .configurationDisplayName("剩余续航")
+        .description("查看油量与剩余续航")
         .supportedFamilies([.accessoryCircular])
     }
 }

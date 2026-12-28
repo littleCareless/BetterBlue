@@ -32,6 +32,9 @@ struct BBDebugConfiguration: Codable {
     var shouldFailUnlock: Bool = false
     var shouldFailStartClimate: Bool = false
     var shouldFailStopClimate: Bool = false
+    // LO / HI are positions, not Celsius values. Keep the choice with the
+    // simulator instead of changing the persisted real-vehicle ClimateStatus.
+    var simulatedExtreme: ClimateOptions.KiaExtreme?
 
     // Custom error messages
     var customCredentialErrorMessage: String = "Invalid credentials"
@@ -70,6 +73,7 @@ struct BBDebugConfiguration: Codable {
         shouldFailUnlock = try flag(.shouldFailUnlock)
         shouldFailStartClimate = try flag(.shouldFailStartClimate)
         shouldFailStopClimate = try flag(.shouldFailStopClimate)
+        simulatedExtreme = try container.decodeIfPresent(ClimateOptions.KiaExtreme.self, forKey: .simulatedExtreme)
 
         customCredentialErrorMessage = try container
             .decodeIfPresent(String.self, forKey: .customCredentialErrorMessage) ?? "Invalid credentials"
@@ -95,6 +99,32 @@ struct BBDebugConfiguration: Codable {
     }
 }
 
+/// The fake provider updates ClimateStatus once. It has no rear window
+/// heater field and does not run a timer to turn the engine off.
+enum SimulatedClimate {
+    static let rearHeatingNotice = "模拟车不支持后挡加热。"
+    static let notice = rearHeatingNotice + "时长仅供预览，启动后需手动停止。"
+
+    static func options(_ saved: ClimateOptions) -> ClimateOptions {
+        var supported = saved
+        supported.rearDefrostEnabled = false
+        return supported
+    }
+
+    static func startSummary(_ options: ClimateOptions) -> String {
+        guard options.climate else { return "仅启动发动机" }
+        let target = switch options.kiaExtreme {
+        case .low: "最低温度"
+        case .high: "最高温度"
+        case nil: options.temperature.units.format(options.temperature.value, to: .celsius)
+        }
+        var items = [target]
+        if options.defrost { items.append("前挡除霜") }
+        if options.steeringWheel != 0 { items.append("方向盘加热") }
+        return items.joined(separator: " · ")
+    }
+}
+
 // MARK: - SwiftData Vehicle Provider
 
 @MainActor
@@ -106,14 +136,20 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
         BBLogger.info(.fakeAPI, "SwiftDataFakeVehicleProvider: Initialized with SwiftData context")
     }
 
-    public func getFakeVehicles(for _: String, accountId: UUID) async throws -> [Vehicle] {
-        // Fetch existing fake vehicles for this account from SwiftData
+    private func ownedSimulations(_ accountId: UUID) throws -> [BBVehicle] {
         let accountPredicate = #Predicate<BBVehicle> { vehicle in
             vehicle.accountId == accountId
         }
 
         let descriptor = FetchDescriptor<BBVehicle>(predicate: accountPredicate)
-        let existingVehicles = try modelContext.fetch(descriptor)
+        return try modelContext.fetch(descriptor).filter { vehicle in
+            guard !vehicle.isDeleted, let owner = vehicle.account, !owner.isDeleted else { return false }
+            return owner.id == accountId && owner.brandEnum == .fake
+        }
+    }
+
+    public func getFakeVehicles(for _: String, accountId: UUID) async throws -> [Vehicle] {
+        let existingVehicles = try ownedSimulations(accountId)
 
         BBLogger.debug(.fakeAPI, "SwiftDataFakeVehicleProvider: Found \(existingVehicles.count) existing fake vehicles for account")
         return existingVehicles.map { $0.toVehicle() }
@@ -125,9 +161,10 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
         }
 
         // Update lastUpdated to simulate a fresh fetch from the server
-        bbVehicle.lastUpdated = Date()
-        bbVehicle.syncDate = Date()
-        try? modelContext.save()
+        let now = Date()
+        bbVehicle.lastUpdated = now
+        bbVehicle.syncDate = now
+        try modelContext.save()
 
         return createVehicleStatus(from: bbVehicle)
     }
@@ -146,7 +183,17 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
             BBLogger.info(.fakeAPI, "FakeAPI: Unlocking fake vehicle '\(bbVehicle.vin)'")
             bbVehicle.lockStatus = .unlocked
         case let .startClimate(options):
-            BBLogger.info(.fakeAPI, "FakeAPI: Starting climate for fake vehicle '\(bbVehicle.vin)' at \(options.temperature.value)°")
+            // Older saved scenes can bypass the scene editor.
+            // Reject an unsupported request before changing any local state.
+            guard !options.climate || !options.rearDefrostEnabled else {
+                throw APIError.featureNotSupported(
+                    SimulatedClimate.rearHeatingNotice + "请点「编辑温度、除霜与时长」，再选「仅本次启动」模拟其余设置。",
+                    apiName: "FakeAPI"
+                )
+            }
+            bbVehicle.engineOn = true
+            BBLogger.info(.fakeAPI, "FakeAPI: \(SimulatedClimate.startSummary(options))")
+            setSimulatedTarget(options.climate ? options.kiaExtreme : nil, for: bbVehicle)
             bbVehicle.climateStatus = VehicleStatus.ClimateStatus(
                 defrostOn: options.defrost,
                 airControlOn: options.climate,
@@ -154,6 +201,8 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
                 temperature: options.temperature,
             )
         case .stopClimate:
+            bbVehicle.engineOn = false
+            setSimulatedTarget(nil, for: bbVehicle)
             BBLogger.info(.fakeAPI, "FakeAPI: Stopping climate for fake vehicle '\(bbVehicle.vin)'")
             if let currentClimate = bbVehicle.climateStatus {
                 bbVehicle.climateStatus = VehicleStatus.ClimateStatus(
@@ -170,50 +219,47 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
         case .flashLights:
             BBLogger.info(.fakeAPI, "FakeAPI: Flash lights for '\(bbVehicle.vin)'")
         case .openWindows:
+            bbVehicle.windowOpen = .init(frontLeft: true, frontRight: true, backLeft: true, backRight: true)
             BBLogger.info(.fakeAPI, "FakeAPI: Open windows for '\(bbVehicle.vin)'")
         case .closeWindows:
+            bbVehicle.windowOpen = .init(frontLeft: false, frontRight: false, backLeft: false, backRight: false)
             BBLogger.info(.fakeAPI, "FakeAPI: Close windows for '\(bbVehicle.vin)'")
         case .unlockTrunk:
             BBLogger.info(.fakeAPI, "FakeAPI: Unlock trunk for '\(bbVehicle.vin)'")
 
         }
 
-        bbVehicle.lastUpdated = Date()
+        let now = Date()
+        bbVehicle.lastUpdated = now
+        bbVehicle.syncDate = now
+        bbVehicle.lastSuccessfulStatusFetch = now
 
         // Save changes to SwiftData
         try modelContext.save()
         BBLogger.debug(.fakeAPI, "SwiftDataFakeVehicleProvider: Saved vehicle status changes to SwiftData")
     }
 
-    public func shouldFailCredentialValidation(accountId: UUID) async throws -> Bool {
-        let accountPredicate = #Predicate<BBVehicle> { vehicle in
-            vehicle.accountId == accountId
-        }
+    private func setSimulatedTarget(_ extreme: ClimateOptions.KiaExtreme?, for vehicle: BBVehicle) {
+        guard vehicle.debugConfiguration?.simulatedExtreme != extreme else { return }
+        var config = vehicle.debugConfiguration ?? BBDebugConfiguration()
+        config.simulatedExtreme = extreme
+        vehicle.debugConfiguration = config
+    }
 
-        let descriptor = FetchDescriptor<BBVehicle>(predicate: accountPredicate)
-        let vehicles = try modelContext.fetch(descriptor)
+    public func shouldFailCredentialValidation(accountId: UUID) async throws -> Bool {
+        let vehicles = try ownedSimulations(accountId)
 
         return vehicles.compactMap(\.debugConfiguration).contains { $0.shouldFailCredentialValidation }
     }
 
     public func shouldFailLogin(accountId: UUID) async throws -> Bool {
-        let accountPredicate = #Predicate<BBVehicle> { vehicle in
-            vehicle.accountId == accountId
-        }
-
-        let descriptor = FetchDescriptor<BBVehicle>(predicate: accountPredicate)
-        let vehicles = try modelContext.fetch(descriptor)
+        let vehicles = try ownedSimulations(accountId)
 
         return vehicles.compactMap(\.debugConfiguration).contains { $0.shouldFailLogin }
     }
 
     public func shouldFailVehicleFetch(accountId: UUID) async throws -> Bool {
-        let accountPredicate = #Predicate<BBVehicle> { vehicle in
-            vehicle.accountId == accountId
-        }
-
-        let descriptor = FetchDescriptor<BBVehicle>(predicate: accountPredicate)
-        let vehicles = try modelContext.fetch(descriptor)
+        let vehicles = try ownedSimulations(accountId)
 
         return vehicles.compactMap(\.debugConfiguration).contains { $0.shouldFailVehicleFetch }
     }
@@ -294,12 +340,7 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
     }
 
     public func getCustomCredentialErrorMessage(accountId: UUID) async throws -> String {
-        let accountPredicate = #Predicate<BBVehicle> { vehicle in
-            vehicle.accountId == accountId
-        }
-
-        let descriptor = FetchDescriptor<BBVehicle>(predicate: accountPredicate)
-        let vehicles = try modelContext.fetch(descriptor)
+        let vehicles = try ownedSimulations(accountId)
 
         return vehicles.compactMap(\.debugConfiguration).first?.customCredentialErrorMessage ?? "Invalid credentials"
     }
@@ -314,12 +355,7 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
     }
 
     private func getBBVehicle(for vin: String, accountId: UUID) -> BBVehicle? {
-        let vinPredicate = #Predicate<BBVehicle> { vehicle in
-            vehicle.vin == vin && vehicle.accountId == accountId
-        }
-
-        let descriptor = FetchDescriptor<BBVehicle>(predicate: vinPredicate)
-        return try? modelContext.fetch(descriptor).first
+        try? ownedSimulations(accountId).first { $0.vin == vin }
     }
 
     private func createVehicleStatus(from bbVehicle: BBVehicle) -> VehicleStatus {
@@ -339,9 +375,12 @@ public class SwiftDataFakeVehicleProvider: FakeVehicleProvider {
             syncDate: bbVehicle.syncDate ?? Date(),
             battery12V: bbVehicle.battery12V,
             doorOpen: bbVehicle.doorOpen,
+            windowOpen: bbVehicle.windowOpen,
             trunkOpen: bbVehicle.trunkOpen,
             hoodOpen: bbVehicle.hoodOpen,
-            tirePressureWarning: bbVehicle.tirePressureWarning
+            sunroofOpen: bbVehicle.sunroofOpen,
+            tirePressureWarning: bbVehicle.tirePressureWarning,
+            engineOn: bbVehicle.engineOn
         )
 
         // Set lastUpdated separately since it's not part of the constructor

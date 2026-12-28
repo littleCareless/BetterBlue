@@ -395,6 +395,13 @@ final class CloudKitSyncMonitor {
     /// bundle's entitlements, e.g. a `development` aps-environment
     /// on a TestFlight build).
     func runConnectivityCheck(containerIdentifier: String) async {
+        guard isICloudAvailable else {
+            lastConnectivityCheck = ConnectivityCheckResult(
+                date: Date(), accountStatus: "不可用", userRecordName: nil,
+                containerHostReachable: false, error: "当前无法使用 iCloud 同步。"
+            )
+            return
+        }
         let container = CKContainer(identifier: containerIdentifier)
         let started = Date()
 

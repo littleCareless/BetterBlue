@@ -5,7 +5,9 @@
 //  Six reorderable slots expose nine explicit actions. The first four also appear on the home page.
 //
 
+import BetterBlueKit
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct VehicleQuickCommand: Identifiable, Equatable {
@@ -19,11 +21,11 @@ struct VehicleQuickCommand: Identifiable, Equatable {
 
     static let actions: [Self] = [
         .init(id: "startEngine", title: "启动引擎", systemImage: "power"),
-        .init(id: "stopEngine", title: "关闭引擎", systemImage: "poweroff"),
-        .init(id: "unlock", title: "车门解锁", systemImage: "lock.open.fill"),
-        .init(id: "lock", title: "车门上锁", systemImage: "lock.fill"),
-        .init(id: "hornLight", title: "闪灯鸣笛", systemImage: "light.beacon.max.fill"),
-        .init(id: "flash", title: "闪灯", systemImage: "headlight.high.beam.fill"),
+        .init(id: "stopEngine", title: "关闭引擎", systemImage: "engine.combustion"),
+        .init(id: "unlock", title: "车门解锁", systemImage: "lock.open"),
+        .init(id: "lock", title: "车门上锁", systemImage: "lock"),
+        .init(id: "hornLight", title: "闪灯鸣笛", systemImage: "light.beacon.max"),
+        .init(id: "flash", title: "闪灯", systemImage: "headlight.high.beam"),
         .init(id: "winOpen", title: "打开车窗", systemImage: "arrow.down.square"),
         .init(id: "winClose", title: "关闭车窗", systemImage: "arrow.up.square"),
         .init(id: "trunk", title: "解锁后备箱", systemImage: "car.side.rear.open"),
@@ -40,7 +42,7 @@ struct VehicleQuickCommand: Identifiable, Equatable {
 
     static let catalog: [Self] = [
         .init(id: "engine", title: "引擎", systemImage: "power"),
-        .init(id: "doors", title: "车门锁", systemImage: "lock.fill"),
+        .init(id: "doors", title: "车门锁", systemImage: "lock"),
         .init(id: "windows", title: "车窗", systemImage: "car.window.right"),
     ] + actions.filter { slotID($0.id) == $0.id }
 
@@ -50,11 +52,11 @@ struct VehicleQuickCommand: Identifiable, Equatable {
             switch item.id {
             case "engine":
                 control.reading = engine.map { $0 ? "引擎运行中" : "引擎已关闭" } ?? "引擎未知"
-                control.systemImage = engine.map { $0 ? "engine.combustion.fill" : "poweroff" } ?? "questionmark.circle"
+                control.systemImage = engine == true ? "engine.combustion.fill" : "power"
                 control.tone = engine.map { $0 ? .active : .inactive } ?? .unknown
             case "doors":
                 control.reading = locked.map { $0 ? "车门已锁" : "车门未锁" } ?? "锁态未知"
-                control.systemImage = locked.map { $0 ? "lock.fill" : "lock.open.fill" } ?? "lock.badge.questionmark"
+                control.systemImage = locked.map { $0 ? "lock" : "lock.open" } ?? "lock.circle.dotted"
                 control.tone = locked.map { $0 ? .secure : .attention } ?? .unknown
             case "windows", "trunk":
                 let isWindow = item.id == "windows"
@@ -68,7 +70,7 @@ struct VehicleQuickCommand: Identifiable, Equatable {
     }
 
     var requiresCaution: Bool {
-        ["unlock", "winOpen", "trunk", "hornLight"].contains(id)
+        ["startEngine", "unlock", "winOpen", "trunk", "hornLight"].contains(id)
     }
 
     var choices: [Self] {
@@ -83,21 +85,66 @@ final class WidgetControlRoute {
     static let shared = WidgetControlRoute()
     struct Request: Equatable {
         let vin: String
+        let vehicleID: UUID
+        let accountID: UUID
         let command: String
         let nonce = UUID()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
     }
     var pending: Request?
 }
 
 extension EnvironmentValues {
     @Entry var controlVehicleVIN = ""
+    @Entry var controlVehicleID: UUID?
+    @Entry var controlAccountID: UUID?
+    @Entry var simulatedControls = false
 }
 
 enum QuickCommandSlots {
     static let changed = Notification.Name("K5QuickCommandSlotsChanged")
 
-    static func widgetControls(vin: String) -> [GarageControl] {
-        load(vin: vin).prefix(rowSize).compactMap { id in
+    /// Comparing this input is cheap while dragging the console. Decode the
+    /// scoped profile only when the input changes, without fetching a profile.
+    struct Source: Equatable {
+        let vehicleID: UUID
+        let accountID: UUID
+        let vin: String
+        private let scope: KiaVehicleProfileCache.Scope?
+        private let snapshot: Data?
+
+        @MainActor init(_ vehicle: BBVehicle) {
+            vehicleID = vehicle.id
+            accountID = vehicle.accountId
+            vin = vehicle.vin
+            scope = vehicle.isChinaKia && !vehicle.regId.isEmpty
+                ? .init(account: vehicle.accountId, vin: vin, registration: vehicle.regId) : nil
+            snapshot = scope != nil ? vehicle.chinaProfileSnapshot : nil
+        }
+
+        @MainActor func visibleSlots() -> [String] {
+            let profile = scope.flatMap { KiaVehicleProfileCache.shared.lastKnown(for: $0, stored: snapshot) }
+            return QuickCommandSlots.visible(QuickCommandSlots.load(vin: vin), profile: profile)
+        }
+    }
+
+    // The quick button commands all four windows together. A partial-window
+    // option must not be presented as full-window control. An absent profile
+    // retains the existing layout and never confers additional permissions.
+    static func visible(_ order: [String], profile: VehicleProfile?) -> [String] {
+        guard let profile else { return order }
+        let trunk = profile.vehicleOption["tmuInfo"]?.objectValue?["remoteServiceOption"]?.objectValue?["remoteTrunk"]
+        return order.filter { id in
+            switch id {
+            case "windows": profile.supportsWindowOpenClose != false
+            case "trunk": trunk?.stringValue != "0"
+            default: true
+            }
+        }
+    }
+
+    static func widgetControls(_ slots: [String]) -> [GarageControl] {
+        slots.prefix(rowSize).compactMap { id in
             guard let item = VehicleQuickCommand.catalog.first(where: { $0.id == id }) else { return nil }
             return GarageControl(id: id, title: item.title, icon: item.systemImage.replacingOccurrences(of: ".fill", with: ""))
         }
@@ -120,16 +167,36 @@ enum QuickCommandSlots {
         }
     }
 
-    static func load(vin: String) -> [String] {
-        let defaults = UserDefaults.standard
+    @MainActor static func load(vin: String) -> [String] {
+        let defaults = AppPreferences.local
         return normalized(defaults.stringArray(forKey: key(vin) + ".groups")
                           ?? defaults.stringArray(forKey: key(vin)) ?? [])
     }
 
-    static func save(_ slots: [String], vin: String) {
-        guard slots.count == count, Set(slots) == Set(defaultIDs) else { return }
-        UserDefaults.standard.set(slots, forKey: key(vin) + ".groups")
+    // Keep hidden slots in place so a capability change never erases a
+    // previously saved position. Only permute the visible subset.
+    static func merging(_ edited: [String], into saved: [String]) -> [String]? {
+        let visible = Set(edited)
+        guard !edited.isEmpty, edited.count == visible.count, visible.isSubset(of: defaultIDs),
+              saved.count == count, Set(saved) == Set(defaultIDs) else { return nil }
+        var items = edited.makeIterator()
+        return saved.map { visible.contains($0) ? (items.next() ?? $0) : $0 }
+    }
+
+    @MainActor static func save(_ slots: [String], vin: String) {
+        guard let merged = merging(slots, into: load(vin: vin)) else { return }
+        AppPreferences.local.set(merged, forKey: key(vin) + ".groups")
         NotificationCenter.default.post(name: changed, object: vin)
+    }
+}
+
+/// Only the editor that started the drag may accept it, even across two rows.
+private struct QuickCommandDrag: Codable, Transferable {
+    let session: UUID
+    let id: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(for: Self.self, contentType: .json).visibility(.ownProcess)
     }
 }
 
@@ -142,29 +209,72 @@ struct VehicleQuickCommandButton: View {
     var titleOpacity: Double = 1
     let onRun: (VehicleQuickCommand) -> Void
     @Binding var slots: [String]
-    @Binding var draggedCommandID: String?
-    let onDropCommitted: () -> Void
+    @Binding var editSession: UUID
+    @Binding var selectedCommandID: String?
 
     var runningCommandID: String? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectingAction = false
+    @State private var isDropTarget = false
     @Environment(\.controlVehicleVIN) private var vehicleVIN
+    @Environment(\.controlVehicleID) private var vehicleID
+    @Environment(\.controlAccountID) private var accountID
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.simulatedControls) private var simulated
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var isRunning: Bool { runningCommandID == command.id }
 
     private var label: String {
         if isEditing { return command.title }
-        return isRunning ? "执行中…" : command.reading ?? command.title
+        return isRunning ? "处理中…" : command.reading ?? command.title
+    }
+
+    private var accessibilityReading: String {
+        if isEditing {
+            let position = "第 \(index + 1) 位，共 \(slots.count) 位"
+            return index < QuickCommandSlots.rowSize ? position + "，首页" : position
+        }
+        if isRunning { return "处理中" }
+        guard let reading = command.reading else { return "" }
+        return simulated ? "本地模拟，\(reading)" : "上次上报，\(reading)"
+    }
+
+    private var editHint: String {
+        guard let selectedCommandID else { return "选中后再选另一项交换位置，也可上下轻扫选择移动操作" }
+        if selectedCommandID == command.id { return "取消选择" }
+        let source = VehicleQuickCommand.catalog.first { $0.id == selectedCommandID }
+        return "与\(source?.title ?? "已选快捷键")交换位置"
+    }
+
+    private func announcePosition(of id: String, at index: Int) {
+        guard UIAccessibility.isVoiceOverRunning,
+              let item = VehicleQuickCommand.catalog.first(where: { $0.id == id }) else { return }
+        UIAccessibility.post(notification: .announcement, argument: "\(item.title)已移至第 \(index + 1) 位")
+    }
+
+    private func move(_ id: String, to target: Int) {
+        guard let source = slots.firstIndex(of: id), slots.indices.contains(target) else { return }
+        selectedCommandID = nil
+        guard source != target else { return }
+        var reordered = slots
+        let moved = reordered.remove(at: source)
+        reordered.insert(moved, at: target)
+        slots = reordered
+        announcePosition(of: id, at: target)
     }
 
     private var tint: Color {
-        if isRunning || isEditing { return DSColor.accent }
+        if isRunning || (isEditing && selectedCommandID == command.id) { return DSColor.accent }
+        if isEditing { return DSColor.textPrimary }
         switch command.tone {
         case .action: return DSColor.textPrimary
         case .unknown: return DSColor.textTertiary
-        case .inactive: return DSColor.textSecondary
+        case .inactive: return DSColor.textPrimary
         case .active: return DSColor.accent
-        case .secure: return DSColor.success
+        case .secure: return DSColor.textPrimary
         case .attention: return DSColor.warning
         }
     }
@@ -177,16 +287,35 @@ struct VehicleQuickCommandButton: View {
                     .tint(DSColor.accent)
             } else {
                 Image(systemName: command.systemImage)
-                    .font(.system(size: 19 + (diameter - 48) * 0.5, weight: .medium))
+                    .font(.system(size: diameter * 0.38, weight: .regular))
+                    .symbolVariant(.none)
                     .foregroundStyle(tint)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             }
         }
         .frame(width: diameter, height: diameter)
-        .glassEffect(.regular.tint(isEditing ? DSColor.accent.opacity(0.2) : nil).interactive(), in: Circle())
+        .background {
+            let selected = isEditing && selectedCommandID == command.id
+            let fill = selected || isRunning ? DSColor.accentSoft : DSColor.surfaceElevated
+            if reduceTransparency || contrast == .increased {
+                Circle().fill(fill)
+            } else {
+                Circle().fill(fill.opacity(0.74))
+                    .glassEffect(.clear.interactive(), in: .circle)
+            }
+        }
         .overlay {
-            if isEditing || isRunning || [.active, .secure, .attention].contains(command.tone) {
+            if isEditing && isDropTarget {
+                Circle().strokeBorder(DSColor.accent, lineWidth: 3)
+                    .allowsHitTesting(false)
+            } else if isRunning || (isEditing && selectedCommandID == command.id) || contrast == .increased {
                 Circle().strokeBorder(tint.opacity(0.8), lineWidth: 1.5)
                     .allowsHitTesting(false)
+            } else if !isEditing && command.tone == .unknown {
+                Image(systemName: "questionmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(DSColor.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
     }
@@ -194,29 +323,52 @@ struct VehicleQuickCommandButton: View {
     var body: some View {
         Group {
             if isEditing {
-                VStack(spacing: DSSpacing.xs) {
-                    icon
-                        .contentShape(.dragPreview, Circle())
-                        .onDrag {
-                            draggedCommandID = command.id
-                            return NSItemProvider(object: command.id as NSString)
-                        } preview: {
-                            icon.clipShape(Circle())
+                let payload = QuickCommandDrag(session: editSession, id: command.id)
+                Button {
+                    if let selectedCommandID, let source = slots.firstIndex(of: selectedCommandID),
+                       let destination = slots.firstIndex(of: command.id) {
+                        if source != destination {
+                            slots.swapAt(source, destination)
+                            announcePosition(of: selectedCommandID, at: destination)
                         }
-                    title
+                        self.selectedCommandID = nil
+                    } else {
+                        selectedCommandID = command.id
+                    }
+                } label: {
+                    VStack(spacing: DSSpacing.xs) {
+                        icon.overlay(alignment: .topTrailing) {
+                            if selectedCommandID == command.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, DSColor.accent)
+                                    .font(.title3)
+                            }
+                        }
+                        title
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onDrop(
-                    of: [.text],
-                    delegate: QuickCommandReorderDropDelegate(
-                        targetID: command.id,
-                        slots: $slots,
-                        draggedCommandID: $draggedCommandID,
-                        onDropCommitted: onDropCommitted
-                    )
-                )
-                .opacity(draggedCommandID == command.id ? 0.28 : 1)
+                .buttonStyle(DSPressStyle(scale: 0.94))
+                .accessibilityAddTraits(selectedCommandID == command.id ? .isSelected : [])
+                .accessibilityHint(editHint)
+                .accessibilityActions {
+                    if index > 0 { Button("向前移") { move(command.id, to: index - 1) } }
+                    if index + 1 < slots.count { Button("向后移") { move(command.id, to: index + 1) } }
+                }
+                .draggable(payload) {
+                    icon.clipShape(Circle())
+                }
+                // Hover only marks the destination. A cancelled drag must never
+                // change the draft that a later tap on Done will save.
+                .dropDestination(for: QuickCommandDrag.self) { items, _ in
+                    guard items.count == 1, let item = items.first, item.session == editSession,
+                          slots.contains(item.id),
+                          let target = slots.firstIndex(of: command.id) else { return false }
+                    move(item.id, to: target)
+                    return true
+                } isTargeted: { isDropTarget = $0 }
             } else {
                 Button {
                     selectingAction = true
@@ -230,23 +382,32 @@ struct VehicleQuickCommandButton: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(QuickPressStyle())
+                .buttonStyle(DSPressStyle(scale: 0.94))
+                .accessibilityHint(simulated ? "选择操作，只更新模拟车辆" : "选择并确认远程操作")
+                // New readings can reverse the two actions. Never change the
+                // choices under a finger while confirmation is presented.
+                .onChange(of: command) { _, _ in selectingAction = false }
+                .onChange(of: accountID) { selectingAction = false }
+                .onChange(of: phase) { if phase == .background { selectingAction = false } }
                 .task(id: WidgetControlRoute.shared.pending) {
                     guard let request = WidgetControlRoute.shared.pending,
-                          request.vin == vehicleVIN, request.command == command.id else { return }
+                          request.vin == vehicleVIN, request.command == command.id,
+                          request.vehicleID == vehicleID, request.accountID == accountID else { return }
                     try? await Task.sleep(for: .milliseconds(300))
                     guard !Task.isCancelled, WidgetControlRoute.shared.pending == request else { return }
                     WidgetControlRoute.shared.pending = nil
-                    if runningCommandID == nil { selectingAction = true }
+                    if phase == .active, request.deadline > .now, runningCommandID == nil { selectingAction = true }
                 }
-                .confirmationDialog(command.reading.map { "上次上报 · \($0)" } ?? "确认\(command.title)？", isPresented: $selectingAction, titleVisibility: .visible) {
+                .confirmationDialog(simulated ? "本地模拟 · \(label)" : (command.reading.map { "上次上报 · \($0)" } ?? "确认\(command.title)？"), isPresented: $selectingAction, titleVisibility: .visible) {
                     ForEach(command.choices) { action in
                         Button(action.title, role: action.requiresCaution ? .destructive : nil) { onRun(action) }
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    if command.id == "engine" {
-                        Text("启动将按空调预设远程点火，请确认车辆处于通风的室外环境。")
+                    if simulated {
+                        Text("只更新模拟车辆，不向实车发送指令。")
+                    } else if command.id == "engine" {
+                        Text("启动将按空调预设远程点火。请确认车辆在室外通风处，车内无人及宠物。")
                     } else if command.id == "doors" {
                         Text("上报状态可能有延迟，解锁前请确认车辆在视线内。")
                     } else if command.id == "hornLight" {
@@ -261,58 +422,19 @@ struct VehicleQuickCommandButton: View {
                 .disabled(runningCommandID != nil)
             }
         }
-        .animation(.interactiveSpring(response: 0.24, dampingFraction: 0.82), value: slots)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: slots)
         .accessibilityLabel(command.title)
-        .accessibilityValue(isRunning ? "执行中" : command.reading ?? "")
+        .accessibilityValue(accessibilityReading)
     }
 
     private var title: some View {
         Text(label)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .font(.caption.weight(.medium))
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             .foregroundStyle(tint)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
     }
-}
-
-/// Scale-only feedback avoids a gray pressed frame when a vertical pan cancels a tap.
-private struct QuickPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
-    }
-}
-
-/// Reorders the underlying slot list as the dragged cell enters each target,
-/// so the cells visibly move under the finger before the user releases.
-private struct QuickCommandReorderDropDelegate: DropDelegate {
-    let targetID: String
-    @Binding var slots: [String]
-    @Binding var draggedCommandID: String?
-    let onDropCommitted: () -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let draggedCommandID,
-              let source = slots.firstIndex(of: draggedCommandID),
-              let target = slots.firstIndex(of: targetID),
-              source != target
-        else { return }
-
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.82)) {
-            let item = slots.remove(at: source)
-            slots.insert(item, at: target)
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        onDropCommitted()
-        draggedCommandID = nil
-        return true
-    }
-
 }
 
 /// One row, with at most four stable column positions.
@@ -323,8 +445,8 @@ struct QuickCommandGrid: View {
     let isEditing: Bool
     let onRun: (VehicleQuickCommand) -> Void
     @Binding var slotsBinding: [String]
-    @Binding var draggedCommandID: String?
-    let onDropCommitted: () -> Void
+    @Binding var editSession: UUID
+    @Binding var selectedCommandID: String?
     var runningCommandID: String? = nil
     var diameter: CGFloat = 48
     var titleOpacity: Double = 1
@@ -354,10 +476,13 @@ struct QuickCommandGrid: View {
                 titleOpacity: titleOpacity,
                 onRun: onRun,
                 slots: $slotsBinding,
-                draggedCommandID: $draggedCommandID,
-                onDropCommitted: onDropCommitted,
+                editSession: $editSession,
+                selectedCommandID: $selectedCommandID,
                 runningCommandID: runningCommandID
             )
+            // A confirmation dialog belongs to one vehicle action. Never
+            // move its @State to a replacement action in the same column.
+            .id(command.id)
         }
     }
 }

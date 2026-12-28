@@ -31,21 +31,8 @@ struct VehicleTimelineProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: VehicleWidgetIntent, in _: Context) async -> VehicleWidgetEntry {
-        if let shared = WidgetVehicleSummary.read() {
-            return VehicleWidgetEntry(date: Date(), vehicle: target(configuration, in: shared), configuration: configuration)
-        }
-        if let vehicle = configuration.vehicle {
-            return VehicleWidgetEntry(date: Date(), vehicle: vehicle, configuration: configuration)
-        }
-
-        // Try to get the first available vehicle
-        do {
-            let vehicles = try await VehicleQuery().suggestedEntities()
-            let firstVehicle = vehicles.first
-            return VehicleWidgetEntry(date: Date(), vehicle: firstVehicle, configuration: configuration)
-        } catch {
-            return VehicleWidgetEntry(date: Date(), vehicle: nil, configuration: configuration)
-        }
+        let vehicles = (try? await VehicleQuery().suggestedEntities()) ?? []
+        return VehicleWidgetEntry(date: Date(), vehicle: target(configuration, in: vehicles), configuration: configuration)
     }
 
     func timeline(for configuration: VehicleWidgetIntent, in context: Context) async -> Timeline<VehicleWidgetEntry> {
@@ -86,8 +73,9 @@ struct VehicleTimelineProvider: AppIntentTimelineProvider {
     }
 
     private func target(_ configuration: VehicleWidgetIntent, in vehicles: [VehicleEntity]) -> VehicleEntity? {
-        guard let selected = configuration.vehicle else { return vehicles.first }
-        return vehicles.first { $0.vin == selected.vin }
+        // defaultResult supplies a new widget's initial choice. An unresolved
+        // saved configuration must not switch to the next visible vehicle.
+        configuration.vehicle?.current(in: vehicles)
     }
 
 }

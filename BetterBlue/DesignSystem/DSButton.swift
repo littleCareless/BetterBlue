@@ -45,7 +45,9 @@ struct DSPrimaryButton: View {
         }
         .controlSize(.large)
         .buttonStyle(.glassProminent)
+        .tint(DSColor.accent)
         .disabled(!isEnabled || isBusy)
+        .accessibilityValue(isBusy ? "处理中" : "")
     }
 }
 
@@ -90,6 +92,7 @@ struct DSSecondaryButton: View {
         .controlSize(.large)
         .buttonStyle(.glass)
         .disabled(!isEnabled || isBusy)
+        .accessibilityValue(isBusy ? "处理中" : "")
     }
 }
 
@@ -134,16 +137,16 @@ struct DSIconButton: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(!isEnabled || isBusy)
+        .accessibilityValue(isBusy ? "处理中" : "")
         .accessibilityLabel(title ?? systemImage)
     }
 }
 
 // MARK: - Icon-only chrome button
 
-/// The small round button used in card headers (refresh, close). 36pt,
-/// no label.
+/// The round button used in card headers. Keep a 44pt hit area.
 struct DSCircleGlyphButton: View {
     let systemImage: String
     var tint: Color = DSColor.textSecondary
@@ -164,7 +167,24 @@ struct DSCircleGlyphButton: View {
             .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(isBusy)
+        .accessibilityValue(isBusy ? "处理中" : "")
+    }
+}
+
+/// Keep the native Button's tap cancellation and hit region while animating
+/// just the label. Use a smaller displacement for wide cards and rows.
+struct DSPressStyle: ButtonStyle {
+    var scale: CGFloat = 0.982
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = isEnabled && configuration.isPressed
+        configuration.label
+            .scaleEffect(pressed && !reduceMotion ? scale : 1)
+            .opacity(pressed ? (reduceMotion ? 0.65 : 0.82) : 1)
+            .animation(reduceMotion ? nil : (pressed ? .easeOut(duration: 0.09) : .snappy(duration: 0.24)), value: pressed)
     }
 }

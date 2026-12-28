@@ -12,33 +12,33 @@
 import BetterBlueKit
 import SwiftUI
 
-private extension String {
-    /// Lowercases just the first character so "Start Climate" becomes
-    /// "start Climate" — keeps proper nouns / acronyms intact while
-    /// fitting cleanly after a "Failed to …" prefix.
-    var lowercasedFirstLetter: String {
-        guard let first else { return self }
-        return first.lowercased() + dropFirst()
-    }
-}
-
 /// Minimal error context the watch needs to render the sheet. Mirrors
 /// the shape of the iOS `ActionError` so call sites read the same.
 struct WatchActionError: Equatable, Identifiable {
     let id = UUID()
-    /// Imperative verb phrase describing what the user was trying to do
-    /// ("Lock", "Start Climate", etc.). Combined with a "Failed to …"
-    /// prefix in `headline` so the result is grammatical regardless of
-    /// what the caller passes in.
     let action: String
     /// The raw error caught from the call.
     let error: Error
 
-    var headline: String { "Failed to \(action.lowercasedFirstLetter)." }
+    var headline: String { "\(action)未完成" }
 
     var summary: String {
         if let apiError = error as? APIError {
-            return "\(apiError.errorType.displayLabel): \(apiError.message)"
+            let category: String? = switch apiError.errorType {
+            case .general: nil
+            case .invalidVehicleSession: "会话已过期"
+            case .invalidCredentials: "登录信息无效"
+            case .serverError: "服务异常"
+            case .invalidPin: "请检查远程控制 PIN"
+            case .concurrentRequest: "已有请求正在处理"
+            case .failedRetryLogin: "重新登录失败"
+            case .requiresMFA: "需要身份验证"
+            case .kiaInvalidRequest: "请求被拒绝"
+            case .regionNotSupported: "当前地区不支持"
+            case .featureNotSupported: "车辆不支持此功能"
+            case .statusVerificationTimeout: "等待车辆确认"
+            }
+            return [category, apiError.message].compactMap { $0 }.joined(separator: "\n")
         }
         return error.localizedDescription
     }
@@ -62,7 +62,7 @@ struct WatchErrorSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(error.headline)
+                Label(error.headline, systemImage: "exclamationmark.circle")
                     .font(.headline)
                     .foregroundStyle(.red)
 
@@ -74,10 +74,10 @@ struct WatchErrorSheet: View {
                 if let apiError {
                     VStack(alignment: .leading, spacing: 4) {
                         if let code = apiError.code {
-                            detailRow("Code", value: String(code))
+                            detailRow("错误码", value: String(code))
                         }
                         if let apiName = apiError.apiName, !apiName.isEmpty {
-                            detailRow("API", value: apiName)
+                            detailRow("接口", value: apiName)
                         }
                     }
                     .font(.caption2)
@@ -85,20 +85,20 @@ struct WatchErrorSheet: View {
                     .padding(.top, 4)
                 }
 
-                Button("Dismiss", action: onDismiss)
+                Button("知道了", action: onDismiss)
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            .padding(.horizontal, 8)
         }
     }
 
     @ViewBuilder
     private func detailRow(_ key: String, value: String) -> some View {
         HStack(alignment: .top, spacing: 4) {
-            Text("\(key):")
+            Text(key)
                 .fontWeight(.semibold)
             Text(value)
                 .lineLimit(3)

@@ -18,6 +18,8 @@ struct HTTPLogDetailView: View {
     let log: HTTPLog
     var transition: Namespace.ID?
     @Namespace private var fallbackTransition
+    private enum LogSection { case request, response, stack }
+    @State private var section: LogSection = .request
     @State private var copiedMessage: String?
     @State private var shareContent: ShareableContent?
 
@@ -35,61 +37,54 @@ struct HTTPLogDetailView: View {
     }
 
     var body: some View {
-        TabView {
-            // Request Tab
-            HTTPLogContentView(
-                title: "Request",
-                details: [
-                    "Method": log.method,
-                    "URL": log.url,
-                    "记录时间（北京时间）": ChinaDisplayTime.record(log.timestamp, seconds: true),
-                    "Duration": String(format: "%.2f seconds", log.duration)
-                ],
-                headers: log.requestHeaders,
-                formattedBody: log.formattedRequestBody,
-                copiedMessage: $copiedMessage
-            )
-            .tabItem {
-                Image(systemName: "arrow.up.circle")
-                Text("Request")
-            }
-
-            // Response Tab
-            HTTPLogContentView(
-                title: "Response",
-                details: {
-                    var responseDetails: [String: String] = [
-                        "Status Code": log.responseStatus?.description ?? "Unknown"
-                    ]
-                    if let error = log.error {
-                        responseDetails["Error"] = error
-                    }
-                    return responseDetails
-                }(),
-                headers: log.responseHeaders,
-                formattedBody: log.formattedResponseBody,
-                copiedMessage: $copiedMessage
-            )
-            .tabItem {
-                Image(systemName: "arrow.down.circle")
-                Text("Response")
-            }
-
-            // Stack Trace Tab (only show if stack trace exists)
-            if log.stackTrace != nil {
-                HTTPLogStackTraceView(
-                    log: log,
+        Group {
+            switch section {
+            case .request:
+                HTTPLogContentView(
+                    title: "请求",
+                    details: [
+                        "Method": log.method,
+                        "URL": log.url,
+                        "记录时间（北京时间）": ChinaDisplayTime.record(log.timestamp, seconds: true),
+                        "Duration": String(format: "%.2f seconds", log.duration)
+                    ],
+                    headers: log.requestHeaders,
+                    formattedBody: log.formattedRequestBody,
                     copiedMessage: $copiedMessage
                 )
-                .tabItem {
-                    Image(systemName: "list.bullet.rectangle")
-                    Text("堆栈")
-                }
+            case .response:
+                HTTPLogContentView(
+                    title: "响应",
+                    details: {
+                        var responseDetails: [String: String] = [
+                            "Status Code": log.responseStatus?.description ?? "Unknown"
+                        ]
+                        if let error = log.error {
+                            responseDetails["Error"] = error
+                        }
+                        return responseDetails
+                    }(),
+                    headers: log.responseHeaders,
+                    formattedBody: log.formattedResponseBody,
+                    copiedMessage: $copiedMessage
+                )
+            case .stack:
+                HTTPLogStackTraceView(log: log, copiedMessage: $copiedMessage)
             }
         }
-        .navigationTitle("HTTP Log Details")
+        .navigationTitle("日志详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("日志内容", selection: $section) {
+                    Text("请求").tag(LogSection.request)
+                    Text("响应").tag(LogSection.response)
+                    if let trace = log.stackTrace, !trace.isEmpty {
+                        Text("堆栈").tag(LogSection.stack)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     shareContent = ShareableContent(content: generateLogJSON())
@@ -149,14 +144,14 @@ struct HTTPLogContentView: View {
 
     var body: some View {
         DSList {
-            Section("\(title) Details") {
+            Section("\(title)详情") {
                 ForEach(Array(details.sorted(by: { $0.key < $1.key })), id: \.key) { element in
                     TapToCopyRow(label: element.key, value: element.value, copiedMessage: $copiedMessage)
                 }
             }
 
             if !headers.isEmpty {
-                Section("\(title) Headers") {
+                Section("\(title)头") {
                     ForEach(Array(headers.sorted(by: { $0.key < $1.key })), id: \.key) { element in
                         TapToCopyRow(label: element.key, value: element.value, copiedMessage: $copiedMessage)
                     }
@@ -171,7 +166,7 @@ struct HTTPLogContentView: View {
                     )
                 } header: {
                     HStack {
-                        Text("\(title) Body")
+                        Text("\(title)正文")
                         Spacer()
                         Button("分享", systemImage: "square.and.arrow.up") {
                             showingShareSheet = true
@@ -185,7 +180,7 @@ struct HTTPLogContentView: View {
     }
 }
 
-// Stack Trace Tab Content
+// Stack trace content
 struct HTTPLogStackTraceView: View {
     let log: HTTPLog
     @Binding var copiedMessage: String?
@@ -193,7 +188,7 @@ struct HTTPLogStackTraceView: View {
     @State var showingShareSheet: Bool = false
 
     var rawStackTraceButtonText: String {
-        showingRawStackTrace ? "Show Processed" : "Show Raw"
+        showingRawStackTrace ? "查看解析结果" : "查看原始堆栈"
     }
 
     var body: some View {
@@ -216,7 +211,7 @@ struct HTTPLogStackTraceView: View {
                             showingShareSheet = true
                         }
                     } label: {
-                        Label("Actions", systemImage: "ellipsis.circle")
+                        Label("堆栈操作", systemImage: "ellipsis.circle")
                             .labelStyle(.iconOnly)
                     }
                     .foregroundStyle(DSColor.accent)
@@ -287,7 +282,9 @@ struct TapToCopyRow: View {
 
 #Preview {
     struct PreviewWrapper: View {
-        @State private var copiedMessage: String?
+        private enum LogSection { case request, response, stack }
+    @State private var section: LogSection = .request
+    @State private var copiedMessage: String?
 
         var body: some View {
             let sampleLog = HTTPLog(

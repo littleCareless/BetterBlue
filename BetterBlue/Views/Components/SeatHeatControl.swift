@@ -13,7 +13,7 @@ struct SeatHeatControl: View {
     let position: String
 
     private var activeColor: Color {
-        cooling ? .blue : .orange
+        cooling ? DSColor.accent : DSColor.warning
     }
 
     private var iconName: String {
@@ -27,58 +27,57 @@ struct SeatHeatControl: View {
         return "carseat.\(position)"
     }
 
+    private var side: String { position == "left" ? "左侧" : "右侧" }
+    private var setting: String { level == 0 ? "关闭" : "\(cooling ? "通风" : "加热") \(level) 档" }
+
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DSSpacing.xs) {
             Button {
                 level = (level + 1) % 4
             } label: {
-                HStack(spacing: 16) {
-                    Spacer()
-
-                    Image(systemName: iconName)
-                        .font(.title)
-                        .foregroundColor(level > 0 ? activeColor : .secondary)
-                        .frame(width: 24)
-
-                    VStack(spacing: 4) {
-                        Text(position.capitalized)
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundColor(.primary)
-                        HStack(spacing: 4) {
-                            ForEach(0..<3) { index in
-                                Rectangle()
-                                    .fill(level > index ? activeColor : DSColor.surfaceSunken)
-                                    .frame(width: 5, height: 12)
-                                    .clipShape(Capsule())
-                            }
-                        }
+                VStack(spacing: DSSpacing.xxs) {
+                    HStack(spacing: DSSpacing.xs) {
+                        Image(systemName: iconName)
+                            .dsText(.title2, color: level > 0 ? activeColor : DSColor.textSecondary)
+                        Text(side)
+                            .dsText(.subheadline.weight(.medium))
                     }
-
-                    Spacer()
+                    HStack(spacing: DSSpacing.xxs) {
+                        ForEach(0..<3) { index in
+                            Capsule()
+                                .fill(level > index ? activeColor : DSColor.separator)
+                                .frame(width: 5, height: 12)
+                        }
+                        Text(setting)
+                            .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                    }
                 }
-                // The whole strip cycles the level, not just the icon
-                // and the text between the spacers.
-                .expandedTapTarget()
+                .frame(maxWidth: .infinity, minHeight: 56)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .animation(.easeInOut(duration: 0.2), value: level)
-            .animation(.easeInOut(duration: 0.2), value: cooling)
+            .buttonStyle(DSPressStyle())
+            .accessibilityLabel("\(side)座椅")
+            .accessibilityValue(setting)
+            .accessibilityHint("轻点依次切换一至三档和关闭")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: level = min(3, level + 1)
+                case .decrement: level = max(0, level - 1)
+                @unknown default: break
+                }
+            }
+            .sensoryFeedback(.selection, trigger: level)
 
-            // Segmented picker for mode selection
-            Picker("模式", selection: $cooling) {
+            Picker("\(side)座椅模式", selection: $cooling) {
                 Text("加热").tag(false)
                 Text("通风").tag(true)
             }
             .pickerStyle(.segmented)
-            .tint(cooling ? .blue : .orange)
-
+            .tint(activeColor)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(
-            level > 0 ? activeColor.opacity(0.1) : Color.clear
-        )
+        .padding(.horizontal, DSSpacing.sm)
+        .padding(.vertical, DSSpacing.sm)
+        .background(level > 0 ? activeColor.opacity(0.08) : Color.clear)
     }
 }
 

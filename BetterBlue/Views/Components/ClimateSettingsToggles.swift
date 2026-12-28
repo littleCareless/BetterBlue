@@ -59,7 +59,8 @@ struct ClimateSettingsInfoButton: View {
                 .foregroundStyle(DSColor.accent)
                 .expandedTapTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
+        .accessibilityLabel("查看空调显示选项说明")
         // `textCase(nil)` so SwiftUI doesn't try to uppercase the
         // SF Symbol when it lives inside a Form section header.
         .textCase(nil)
@@ -75,8 +76,8 @@ struct ClimateSettingsInfoSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+            DSPage {
+                VStack(alignment: .leading, spacing: DSSpacing.lg) {
                     SettingDescription(
                         title: "座椅加热与通风",
                         text: "在空调设置中显示座椅控制项。可调座位和档位取决于车辆配置。"
@@ -87,12 +88,9 @@ struct ClimateSettingsInfoSheet: View {
                         text: "开启后，可在空调预设中选择运行时间。实际运行时长以车辆支持的范围为准。"
                     )
                 }
-                .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .dsSafeScrollEdges()
-            .background(DSPageBackdrop())
-            .navigationTitle("空调设定")
+            .navigationTitle("显示选项说明")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -120,10 +118,12 @@ struct ClimateSettingsConfigSheet: View {
                     ClimateSettingsToggles(bbVehicle: bbVehicle)
                 } header: {
                     HStack {
-                        Text("空调设定")
+                        Text("显示选项")
                         ClimateSettingsInfoButton()
                         Spacer()
                     }
+                } footer: {
+                    Text("只改变设置页显示的选项，不会向车辆发送指令。")
                 }
             }
             .navigationTitle("空调设定")
@@ -134,6 +134,6 @@ struct ClimateSettingsConfigSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }

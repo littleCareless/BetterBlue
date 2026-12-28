@@ -1,7 +1,7 @@
 import BetterBlueKit
 import SwiftUI
 
-private enum BodyStyle: String {
+enum CabinBodyStyle: String {
     case sedan, suv, mpv
 
     // Centers in the 350 dp coordinate system of layout_car_{style}.xml.
@@ -29,14 +29,79 @@ private enum BodyStyle: String {
     }
 }
 
+extension BBVehicle {
+    var cabinBodyStyle: CabinBodyStyle {
+        if projectNm == "DL3C" || projectNm == "DL3A" { return .sedan }
+        return CabinBodyStyle(rawValue: bodyType ?? "") ?? .sedan
+    }
+}
+
+/// Keep the status markers and the climate illustration in one coordinate space.
+struct VehicleCabinArtwork: View {
+    let style: CabinBodyStyle
+
+    var body: some View {
+        if let image = UIImage(named: "car_\(style.rawValue)") {
+            Image(uiImage: image).resizable()
+        } else {
+            CabinOutline(style: style)
+        }
+    }
+}
+
+/// A neutral plan view when the optional OEM artwork isn't bundled. No open,
+/// closed, heating or cooling state is inferred from this drawing.
+private struct CabinOutline: View {
+    let style: CabinBodyStyle
+
+    var body: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 350, y: size.height / style.height)
+            let outline = DSColor.textSecondary
+            let h = style.height
+            let back = style.rearGlass
+            let shell = Path(roundedRect: .init(x: 48, y: 10, width: 254, height: h - 20), cornerRadius: 88)
+            context.fill(shell, with: .color(DSColor.surfaceElevated))
+            context.stroke(shell, with: .color(outline.opacity(0.64)), lineWidth: 3)
+            let grille = Path(roundedRect: .init(x: 118, y: 23, width: 114, height: 6), cornerRadius: 3)
+            context.fill(grille, with: .color(outline.opacity(0.42)))
+            for center in [style.mirrors.0, style.mirrors.1] {
+                let mirror = Path(roundedRect: .init(x: center.x - 16, y: center.y - 11, width: 32, height: 22),
+                                  cornerRadius: 10)
+                context.fill(mirror, with: .color(outline.opacity(0.65)))
+            }
+            let glass = Path(roundedRect: .init(x: 60, y: 127, width: 230, height: back - 87), cornerRadius: 62)
+            context.fill(glass, with: .color(outline.opacity(0.24)))
+            let cabin = Path(roundedRect: .init(x: 76, y: 210, width: 198, height: back - 265), cornerRadius: 42)
+            context.fill(cabin, with: .color(DSColor.surface))
+            for seat in style.seats {
+                let cushion = Path(roundedRect: .init(x: seat.3 - 37, y: seat.4 - 32, width: 74, height: 74),
+                                   cornerRadius: 20)
+                context.fill(cushion, with: .color(DSColor.surfaceElevated))
+                context.stroke(cushion, with: .color(outline.opacity(0.45)), lineWidth: 2)
+                let headrest = Path(roundedRect: .init(x: seat.3 - 21, y: seat.4 + 29, width: 42, height: 17),
+                                    cornerRadius: 7)
+                context.fill(headrest, with: .color(outline.opacity(0.52)))
+            }
+            let wheel = Path(ellipseIn: .init(x: style.wheel.x - 18, y: style.wheel.y - 18, width: 36, height: 36))
+            var spokes = Path()
+            spokes.move(to: .init(x: style.wheel.x - 17, y: style.wheel.y - 4))
+            spokes.addLine(to: style.wheel)
+            spokes.addLine(to: .init(x: style.wheel.x + 17, y: style.wheel.y - 4))
+            spokes.move(to: style.wheel)
+            spokes.addLine(to: .init(x: style.wheel.x, y: style.wheel.y + 17))
+            context.stroke(spokes, with: .color(outline), lineWidth: 3)
+            context.stroke(wheel, with: .color(outline), lineWidth: 5)
+        }
+    }
+}
+
+
 struct VehicleCabinView: View {
     let vehicle: BBVehicle
     @State private var selection: String?
 
-    private var style: BodyStyle {
-        let projects: [String: BodyStyle] = ["DL3C": .sedan, "DL3A": .sedan]
-        return projects[vehicle.projectNm ?? ""] ?? BodyStyle(rawValue: vehicle.bodyType ?? "") ?? .sedan
-    }
+    private var style: CabinBodyStyle { vehicle.cabinBodyStyle }
 
     private var climate: VehicleStatus.CabinStatus? { vehicle.cabinStatus }
 
@@ -46,8 +111,7 @@ struct VehicleCabinView: View {
     }
 
     var body: some View {
-        (UIImage(named: "car_\(style.rawValue)").map { Image(uiImage: $0) } ?? Image(systemName: "car.top.fill"))
-            .resizable()
+        VehicleCabinArtwork(style: style)
             .aspectRatio(350 / style.height, contentMode: .fit)
             .accessibilityHidden(true)
             .overlay {
@@ -112,7 +176,7 @@ struct VehicleCabinView: View {
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressStyle())
         .accessibilityLabel(name)
         .accessibilityValue(value)
         .position(x: point.x * scale, y: point.y * scale)

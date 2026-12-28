@@ -18,7 +18,7 @@ struct BetterBlueShortcuts: AppShortcutsProvider {
                 "Cool down my car in \(.applicationName)",
                 "Pre-condition my car in \(.applicationName)",
                 "Start \(\.$subMessage) in \(.applicationName)"],
-            shortTitle: "开启空调",
+            shortTitle: "启动智能场景",
             systemImageName: "fan"
         )
         AppShortcut(
@@ -69,7 +69,7 @@ struct BetterBlueShortcuts: AppShortcutsProvider {
                 "Stop the AC in \(.applicationName)",
                 "Stop \(\.$vehicle) climate in \(.applicationName)"
             ],
-            shortTitle: "Stop Climate",
+            shortTitle: "停止远程启动",
             systemImageName: "fan.slash"
         )
 
@@ -84,7 +84,7 @@ struct BetterBlueShortcuts: AppShortcutsProvider {
                 "What's my range in \(.applicationName)",
                 "Check \(\.$vehicle) in \(.applicationName)"
             ],
-            shortTitle: "Get Vehicle Status",
+            shortTitle: "查看上次车况",
             systemImageName: "car.fill"
         )
         AppShortcut(
@@ -95,7 +95,7 @@ struct BetterBlueShortcuts: AppShortcutsProvider {
                 "Update my car status in \(.applicationName)",
                 "Refresh \(\.$vehicle) in \(.applicationName)"
             ],
-            shortTitle: "Refresh Vehicle",
+            shortTitle: "刷新车辆状态",
             systemImageName: "arrow.clockwise"
         )
 
