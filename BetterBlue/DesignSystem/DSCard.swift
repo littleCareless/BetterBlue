@@ -82,6 +82,14 @@ struct DSCard<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private var defaultStroke: Color {
+        switch variant {
+        case .standard: contrast == .increased ? DSColor.border : .clear
+        case .inset: contrast == .increased ? DSColor.glassHighContrastStroke : DSColor.glassHairline
+        case .floating: .clear // DSGlassSurface supplies the accessibility outline.
+        }
+    }
+
     private var resolvedPadding: CGFloat {
         if let padding { return padding }
         switch variant {
@@ -100,7 +108,7 @@ struct DSCard<Content: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shape = DSRadius.rounded(radius)
         content
             .padding(resolvedPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,18 +116,14 @@ struct DSCard<Content: View>: View {
             .background {
                 switch variant {
                 case .standard: shape.fill(DSColor.surface)
-                case .inset: shape.fill(DSColor.surfaceElevated)
+                case .inset:
+                    shape.fill(reduceTransparency ? DSColor.glassInsetCardReducedTransparency : DSColor.glassInsetCard)
                 case .floating:
-                    if reduceTransparency || contrast == .increased {
-                        shape.fill(DSColor.surface)
-                    } else {
-                        Color.clear.glassEffect(.regular, in: shape)
-                    }
+                    DSGlassSurface(shape: .rounded(radius))
                 }
             }
             .overlay {
-                shape.strokeBorder(outline ?? (contrast == .increased ? DSColor.border : .clear),
-                                   lineWidth: outline == nil ? 0.5 : 1.5)
+                shape.strokeBorder(outline ?? defaultStroke, lineWidth: outline == nil ? 0.5 : 1.5)
                     .allowsHitTesting(false)
             }
     }

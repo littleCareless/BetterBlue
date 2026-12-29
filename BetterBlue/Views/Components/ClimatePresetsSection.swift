@@ -268,7 +268,14 @@ struct SceneConfirmation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .disabled(busy)
-            .overlay { if busy { ProgressView("正在提交启动指令…").padding().glassEffect() } }
+            .opacity(busy ? 0 : 1)
+            .overlay {
+                if busy {
+                    ProgressView("正在提交启动指令…")
+                        .padding()
+                        .dsGlass(.regular, in: .rounded(DSRadius.card))
+                }
+            }
             .alert("确认远程启动发动机？", isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
             ), presenting: pending) { scene in

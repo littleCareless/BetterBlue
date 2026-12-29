@@ -222,7 +222,6 @@ struct VehicleQuickCommandButton: View {
     @Environment(\.controlAccountID) private var accountID
     @Environment(\.scenePhase) private var phase
     @Environment(\.simulatedControls) private var simulated
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var isRunning: Bool { runningCommandID == command.id }
@@ -280,42 +279,35 @@ struct VehicleQuickCommandButton: View {
     }
 
     private var icon: some View {
-        ZStack {
+        let highlighted = isRunning || (isEditing && selectedCommandID == command.id)
+        return DSGlassIcon(diameter: diameter, material: .clear, tint: highlighted ? DSColor.accentSoft : nil) {
             if isRunning {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(DSColor.accent)
             } else {
                 Image(systemName: command.systemImage)
-                    .font(.system(size: diameter * 0.38, weight: .regular))
                     .symbolVariant(.none)
-                    .foregroundStyle(tint)
+                    .foregroundStyle(command.tone == .unknown && !isEditing ? DSColor.textPrimary : tint)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-            }
-        }
-        .frame(width: diameter, height: diameter)
-        .background {
-            let selected = isEditing && selectedCommandID == command.id
-            let fill = selected || isRunning ? DSColor.accentSoft : DSColor.surfaceElevated
-            if reduceTransparency || contrast == .increased {
-                Circle().fill(fill)
-            } else {
-                Circle().fill(fill.opacity(0.74))
-                    .glassEffect(.clear.interactive(), in: .circle)
             }
         }
         .overlay {
             if isEditing && isDropTarget {
                 Circle().strokeBorder(DSColor.accent, lineWidth: 3)
                     .allowsHitTesting(false)
-            } else if isRunning || (isEditing && selectedCommandID == command.id) || contrast == .increased {
+            } else if highlighted || contrast == .increased {
                 Circle().strokeBorder(tint.opacity(0.8), lineWidth: 1.5)
                     .allowsHitTesting(false)
-            } else if !isEditing && command.tone == .unknown {
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isEditing && !isRunning && command.tone == .unknown {
                 Image(systemName: "questionmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(DSColor.textSecondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -350,7 +342,7 @@ struct VehicleQuickCommandButton: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(DSPressStyle(scale: 0.94))
+                .buttonStyle(DSPressStyle(scale: 0.96))
                 .accessibilityAddTraits(selectedCommandID == command.id ? .isSelected : [])
                 .accessibilityHint(editHint)
                 .accessibilityActions {
@@ -382,7 +374,7 @@ struct VehicleQuickCommandButton: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(DSPressStyle(scale: 0.94))
+                .buttonStyle(DSPressStyle(scale: 0.96))
                 .accessibilityHint(simulated ? "选择操作，只更新模拟车辆" : "选择并确认远程操作")
                 // New readings can reverse the two actions. Never change the
                 // choices under a finger while confirmation is presented.
@@ -463,6 +455,7 @@ struct QuickCommandGrid: View {
                 }
             }
         }
+        .dsGlassGroup()
     }
 
     @ViewBuilder

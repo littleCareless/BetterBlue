@@ -18,16 +18,6 @@ struct Line: Shape {
     }
 }
 
-extension View {
-    /// Applies consistent vehicle button card styling with rounded corners using iOS 26 glassEffect
-    @ViewBuilder
-    func vehicleCardGlassEffect(radius: CGFloat = 12.0) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
-        self.containerShape(shape)
-            .glassEffect(.regular.interactive(), in: shape)
-    }
-}
-
 #if os(iOS)
 /// Both local crops have the same centre point and blank blue placeholder.
 /// Use a neutral model label in the photo, independent of plate or VIN data.

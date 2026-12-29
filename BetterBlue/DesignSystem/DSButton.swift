@@ -98,6 +98,25 @@ struct DSSecondaryButton: View {
 
 // MARK: - Circular glyph
 
+/// Give Liquid Glass its foreground directly. Inside a GlassEffectContainer
+/// an overlay on an empty glass disc can be sampled as part of the backdrop.
+struct DSGlassIcon<Foreground: View>: View {
+    let diameter: CGFloat
+    var material: DSGlassMaterial = .regular
+    var tint: Color?
+    @ViewBuilder var foreground: Foreground
+
+    var body: some View {
+        foreground
+            .font(.system(size: diameter <= 44 ? 16 : 20, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .frame(width: diameter, height: diameter)
+            .contentShape(Circle())
+            .dsGlass(material, tint: tint, interactive: true, in: .circle,
+                     fallbackFill: DSColor.surfaceElevated)
+    }
+}
+
 /// A round icon button — the quick actions in the sheet. The glyph
 /// carries the state colour; the circle itself stays neutral so four of
 /// them in a row don't turn into a traffic light.
@@ -114,20 +133,17 @@ struct DSIconButton: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: DSSpacing.xs) {
-                ZStack {
+                DSGlassIcon(diameter: diameter, tint: isActive ? DSColor.accentSoft : nil) {
                     if isBusy {
                         ProgressView()
                             .controlSize(.small)
                             .tint(tint)
                     } else {
                         Image(systemName: systemImage)
-                            .font(.system(size: diameter * 0.36, weight: .medium))
                             .foregroundStyle(isEnabled ? tint : DSColor.textTertiary)
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
-                .frame(width: diameter, height: diameter)
-                .glassEffect(.regular.tint(isActive ? DSColor.accentSoft : nil).interactive(), in: .circle)
                 if let title {
                     Text(title)
                         .font(DSTypography.label)
@@ -136,6 +152,7 @@ struct DSIconButton: View {
                         .minimumScaleFactor(0.85)
                 }
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(!isEnabled || isBusy)
@@ -155,17 +172,15 @@ struct DSCircleGlyphButton: View {
 
     var body: some View {
         Button(action: action) {
-            ZStack {
+            DSGlassIcon(diameter: 44) {
                 if isBusy {
                     ProgressView().controlSize(.small).tint(tint)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(tint)
                 }
             }
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .contentShape(Rectangle())
         }
         .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(isBusy)
@@ -176,7 +191,7 @@ struct DSCircleGlyphButton: View {
 /// Keep the native Button's tap cancellation and hit region while animating
 /// just the label. Use a smaller displacement for wide cards and rows.
 struct DSPressStyle: ButtonStyle {
-    var scale: CGFloat = 0.982
+    var scale: CGFloat = 0.985
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
@@ -185,6 +200,6 @@ struct DSPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(pressed && !reduceMotion ? scale : 1)
             .opacity(pressed ? (reduceMotion ? 0.65 : 0.82) : 1)
-            .animation(reduceMotion ? nil : (pressed ? .easeOut(duration: 0.09) : .snappy(duration: 0.24)), value: pressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: pressed)
     }
 }

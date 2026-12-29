@@ -40,9 +40,7 @@ struct VehicleStatusBar<Expanded: View>: View {
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                        Rectangle()
-                            .fill(DSColor.separator)
-                            .frame(height: 1)
+                        DSHairlineDivider(inset: 0)
                         expanded
                     }
                     .padding(.top, DSSpacing.sm)
@@ -111,12 +109,13 @@ struct DSStatusActionRow: View {
                             .minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: DSRadius.inset))
+                    .dsGlass(interactive: true, in: .rounded(DSRadius.inset))
                 }
                 .buttonStyle(DSPressStyle())
                 .disabled(action.isBusy)
             }
         }
+        .dsGlassGroup(spacing: DSSpacing.xs)
     }
 }
 

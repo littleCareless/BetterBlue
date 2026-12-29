@@ -141,9 +141,9 @@ struct KiaCpwSettingsView: View {
                     Text(mustRefresh ? "请下拉刷新后重新选择" : "先保存到云端，车机同步后生效")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .glassEffect(.regular, in: .rect)
+                .padding(.horizontal, DSSpacing.md)
+                .padding(.vertical, DSSpacing.xs)
+                .background(DSColor.surface)
             }
         }
         .navigationTitle("用户设定")

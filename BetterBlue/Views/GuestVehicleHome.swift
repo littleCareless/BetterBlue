@@ -105,17 +105,14 @@ struct GuestVehicleHome: View {
             Button(action: openProfile) {
                 HStack(spacing: 0) {
                     ForEach(VehicleQuickCommand.catalog.prefix(QuickCommandSlots.rowSize)) { command in
-                        Image(systemName: command.systemImage)
-                            .font(.system(size: 23))
-                            .foregroundStyle(DSColor.textPrimary)
-                            .frame(width: VehicleConsolePanel.Layout.homeButtonDiameter,
-                                   height: VehicleConsolePanel.Layout.homeButtonDiameter)
-                            .background(DSColor.surfaceElevated.opacity(0.74), in: Circle())
-                            .glassEffect(.clear.interactive(), in: Circle())
-                            .frame(maxWidth: .infinity)
+                        DSGlassIcon(diameter: VehicleConsolePanel.Layout.homeButtonDiameter, material: .clear) {
+                            Image(systemName: command.systemImage)
+                                .symbolVariant(.none)
+                                .foregroundStyle(DSColor.textPrimary)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                .opacity(0.85)
                 .contentShape(Rectangle())
             }
             .buttonStyle(DSPressStyle())
@@ -136,6 +133,7 @@ struct GuestVehicleHome: View {
                 .foregroundStyle(DSColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .dsGlassGroup()
         .padding(.vertical, 12)
     }
 }

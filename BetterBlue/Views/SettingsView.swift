@@ -547,7 +547,7 @@ private struct LiveActivitiesInfoSheet: View {
                             .foregroundColor(.secondary)
                     }
 
-                    Divider()
+                    DSHairlineDivider()
 
                     // What it does
                     VStack(alignment: .leading, spacing: 8) {
@@ -598,7 +598,7 @@ private struct LiveActivitiesInfoSheet: View {
                     }
                     .padding()
                     .background(DSColor.success.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
+                    .clipShape(DSRadius.rounded(DSRadius.inset))
 
                     // Open source
                     VStack(alignment: .leading, spacing: 8) {

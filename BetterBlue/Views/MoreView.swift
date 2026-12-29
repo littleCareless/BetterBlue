@@ -54,7 +54,7 @@ struct MoreView: View {
                     ProfileVehicleLabel(vehicle: vehicle, heading: "车辆信息")
                         .accessibilityHint("查看车型、VIN 与账号")
                 }
-                Divider().padding(.horizontal, DSSpacing.md)
+                DSHairlineDivider()
                 VehicleShortcutGrid {
                     NavigationLink {
                         VehicleStatusDetailView(vehicle: vehicle)

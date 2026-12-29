@@ -216,7 +216,7 @@ struct PersistentVehicleSheet: View {
     /// enclosing container's corner — the device display when the app
     /// is full screen, the window when it's an iPadOS / Mac window —
     /// minus the card's inset from that corner.
-    private let minimumCornerRadius: CGFloat = 24
+    private let minimumCornerRadius = DSRadius.xl3
 
     var body: some View {
         // Guard against a tombstoned model. When the owning account is
@@ -244,7 +244,7 @@ struct PersistentVehicleSheet: View {
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .glassEffect(.regular, in: .capsule)
+                        .dsGlass(in: .capsule)
                         .padding(.top, measuredHeaderHeight + 6)
                         .allowsHitTesting(false)
                         .task(id: simulationFeedback) {
@@ -256,7 +256,7 @@ struct PersistentVehicleSheet: View {
             .sensoryFeedback(.success, trigger: simulationFeedback) { _, message in message != nil }
             .overlay(alignment: .top) {
                 if let errorMessage {
-                    HStack(spacing: 4) {
+                    HStack(spacing: DSSpacing.xs) {
                         errorCardView(errorMessage)
                         Button {
                             self.errorMessage = nil
@@ -268,6 +268,7 @@ struct PersistentVehicleSheet: View {
                         .buttonStyle(.glass)
                         .accessibilityLabel("关闭错误提示")
                     }
+                    .dsGlassGroup(spacing: DSSpacing.xs)
                     .padding(.horizontal, SheetLayout.margin)
                     .padding(.top, max(measuredHeaderHeight, topSafeAreaInset + 60) + 6)
                 }
@@ -905,7 +906,7 @@ struct PersistentVehicleSheet: View {
     /// sibling glass card to the main sheet.
     @ViewBuilder
     private func errorCardView(_ message: AttributedString) -> some View {
-        let shape = RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous)
+        let shape = DSRadius.rounded(DSRadius.card)
         Button {
             // requiresMFA gets its own dedicated verification sheet.
             // Without this branch the only way past a stale MFA
@@ -948,12 +949,7 @@ struct PersistentVehicleSheet: View {
             // Spacer between text and chevron. Without this only
             // the icon / text / chevron themselves were tappable.
             .contentShape(Rectangle())
-            .background(
-                ZStack {
-                    Color.clear.glassEffect(.regular, in: shape)
-                }
-                .mask(shape)
-            )
+            .dsGlass(in: .rounded(DSRadius.card))
             .modifier(SheetChrome(shape: shape))
         }
         .buttonStyle(DSPressStyle())
@@ -1285,7 +1281,7 @@ struct PersistentVehicleSheet: View {
         }
         .padding(16)
         .frame(maxWidth: 370, maxHeight: 340)
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .background(DSColor.surfaceElevated, in: DSRadius.rounded(DSRadius.xl4))
         .accessibilityAction(.escape) { weatherExpanded = false }
         #if DEBUG
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
@@ -2221,7 +2217,7 @@ private enum SheetLayout {
     /// at partial height and edge to edge at full height alike — and
     /// on every display, round-cornered or square; only their bottom
     /// corners follow the display. (Measured on iOS 26 and 27.)
-    static let sheetTopCornerRadius: CGFloat = 38
+    static let sheetTopCornerRadius = DSRadius.sheet
     /// Corner radius of the cards inside the sheet: concentric with
     /// the sheet's own top corners, `margin` inside them.
     static let innerCornerRadius: CGFloat = sheetTopCornerRadius - margin
@@ -2313,13 +2309,14 @@ private struct SheetTitle: View {
 private struct HeaderBackdrop: View {
     let isOpaque: Bool
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Group {
-            if isOpaque {
+            if isOpaque || reduceTransparency {
                 Color(uiColor: .sheetBackground)
             } else {
-                Color.clear.glassEffect(.regular, in: .rect)
+                Rectangle().fill(.regularMaterial)
             }
         }
             .overlay(alignment: .bottom) {
@@ -2369,6 +2366,7 @@ private struct SheetActionGrid<Content: View>: View {
                     row(rows[index])
                 }
             }
+            .dsGlassGroup(spacing: SheetActionTile.spacing)
         }
     }
 
@@ -2481,7 +2479,7 @@ private struct SheetActionTile: View {
     /// Gap between tiles, across and down.
     static let spacing: CGFloat = DSSpacing.xs
     /// Concentric with the sheet's own corners, like any tile inside it.
-    static let shape = RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous)
+    static let shape = DSRadius.rounded(DSRadius.inset)
 
     @Environment(\.sheetActionTileStyle) private var style
     @Environment(\.sheetActionTitleSlack) private var titleSlack
@@ -2494,7 +2492,7 @@ private struct SheetActionTile: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glassEffect(.regular.interactive(), in: Self.shape)
+        .dsGlass(interactive: true, in: .rounded(DSRadius.inset))
         .contentShape(Self.shape)
     }
 
@@ -2753,7 +2751,7 @@ struct CircularIconLabel: View {
         // place sheet, with the state color carried by the symbol
         // (red stop / green unlock) rather than a tinted fill.
         // `.interactive()` gives the native press bounce + shimmer.
-        .glassEffect(.regular.interactive(), in: .circle)
+        .dsGlass(interactive: true, in: .circle)
         .padding(Self.tapOutset)
         .contentShape(Rectangle())
     }

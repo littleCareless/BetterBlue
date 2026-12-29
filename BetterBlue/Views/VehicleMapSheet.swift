@@ -58,7 +58,7 @@ struct VehicleMapSheet: View {
                     Label("模拟车辆 · 本地示例位置", systemImage: "mappin.circle")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
+                        .dsGlass(.regular, in: .rounded(DSRadius.inset))
                         .padding()
                         .allowsHitTesting(false)
                 }
@@ -139,7 +139,7 @@ private struct VehiclePositionMap: View {
             }
             .accessibilityElement(children: .combine)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
+            .dsGlass(.regular, in: .rounded(DSRadius.inset))
             .allowsHitTesting(false)
         }
     }
@@ -181,6 +181,7 @@ private struct VehiclePositionMap: View {
                     .accessibilityHint("在地图中打开上次获取的车辆位置")
                 }
             }
+            .dsGlassGroup()
             .padding(.trailing, DSSpacing.lg)
             .padding(.bottom, DSSpacing.xl)
         }
@@ -198,11 +199,12 @@ private struct VehiclePositionMap: View {
                             ScrollView { advancedPanel }.scrollBounceBehavior(.basedOnSize)
                         }
                         .frame(maxWidth: min(300, max(0, proxy.size.width - 92)), alignment: .leading)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .dsGlass(.regular, in: .rounded(DSRadius.xl2))
                         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                         .accessibilityAction(.escape) { showingAdvanced = false }
                     }
                 }
+                .dsGlassGroup(spacing: DSSpacing.xs)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .frame(maxHeight: proxy.size.height, alignment: .top)
             }

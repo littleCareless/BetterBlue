@@ -86,6 +86,7 @@ struct VehicleControlPanel: View {
                         controlButton(cmd)
                     }
                 }
+                .dsGlassGroup()
 
                 // 最近一次操作的结果
                 if let last = results.values.first(where: { _ in true }) {
@@ -102,17 +103,14 @@ struct VehicleControlPanel: View {
             Task { await run(cmd) }
         } label: {
             VStack(spacing: 7) {
-                ZStack {
+                DSGlassIcon(diameter: 44) {
                     if isRunning {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: cmd.icon)
-                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(cmd.tint)
                     }
                 }
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular.interactive(), in: .circle)
 
                 Text(cmd.title)
                     .font(.system(size: 11, weight: .medium))

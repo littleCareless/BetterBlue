@@ -33,7 +33,6 @@ struct EngineReservationView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.displayScale) private var displayScale
 
     @State private var date = Date.now.addingTimeInterval(3600)
     @State private var duration = 5
@@ -357,7 +356,7 @@ struct EngineReservationView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(DSSpacing.sm)
-                    .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
+                    .dsGlass(.regular, in: .rounded(DSRadius.inset))
 
                 case .synced:
                     if let existing {
@@ -369,28 +368,28 @@ struct EngineReservationView: View {
                     }
 
                 case let .failed(reason):
-                    VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                        Text(reason)
-                            .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: DSSpacing.sm) {
-                            DSSecondaryButton(
-                                "重新获取",
-                                systemImage: "arrow.clockwise",
-                                isBusy: busyAction == .loading,
-                                isEnabled: !isBusy
-                            ) {
-                                Task { await load() }
+                    DSCard(variant: .inset) {
+                        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                            Text(reason)
+                                .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: DSSpacing.sm) {
+                                DSSecondaryButton(
+                                    "重新获取",
+                                    systemImage: "arrow.clockwise",
+                                    isBusy: busyAction == .loading,
+                                    isEnabled: !isBusy
+                                ) {
+                                    Task { await load() }
+                                }
+                                Text("可先预览并调整下方参数")
+                                    .dsText(DSTypography.label, color: DSColor.textTertiary)
                             }
-                            Text("可先预览并调整下方参数")
-                                .dsText(DSTypography.label, color: DSColor.textTertiary)
                         }
                     }
-                    .padding(DSSpacing.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
                 }
             }
+            .dsGlassGroup()
         }
     }
 
@@ -499,45 +498,44 @@ struct EngineReservationView: View {
 
     @ViewBuilder
     private func activeReservationSummary(_ reservation: KiaEngineReservation) -> some View {
-        VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            if let scheduledDate = reservation.prctIgniTime.date {
-                TimelineView(.everyMinute) { context in
-                    let layout = typeSize >= .xxLarge
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xs))
-                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DSSpacing.sm))
-                    layout {
-                        Text(formatTime(scheduledDate))
-                            .dsText(DSTypography.metricSmall)
-                            .monospacedDigit()
+        DSCard(variant: .inset, padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                if let scheduledDate = reservation.prctIgniTime.date {
+                    TimelineView(.everyMinute) { context in
+                        let layout = typeSize >= .xxLarge
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DSSpacing.xs))
+                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DSSpacing.sm))
+                        layout {
+                            Text(formatTime(scheduledDate))
+                                .dsText(DSTypography.metricSmall)
+                                .monospacedDigit()
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(formatDate(scheduledDate, relativeTo: context.date))
-                                .dsText(DSTypography.rowLabel, color: DSColor.textPrimary)
-                            let countdown = countdownLabel(to: scheduledDate, from: context.date)
-                            Text(countdown.text)
-                                .dsText(DSTypography.label, color: countdown.isPast ? DSColor.warning : DSColor.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(formatDate(scheduledDate, relativeTo: context.date))
+                                    .dsText(DSTypography.rowLabel, color: DSColor.textPrimary)
+                                let countdown = countdownLabel(to: scheduledDate, from: context.date)
+                                Text(countdown.text)
+                                    .dsText(DSTypography.label, color: countdown.isPast ? DSColor.warning : DSColor.accent)
+                            }
                         }
                     }
+                } else {
+                    HStack(spacing: DSSpacing.xs) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(DSColor.warning)
+                        Text("当前预约的时间格式有误，请重新选择时间或取消预约。")
+                            .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                    }
                 }
-            } else {
-                HStack(spacing: DSSpacing.xs) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(DSColor.warning)
-                    Text("当前预约的时间格式有误，请重新选择时间或取消预约。")
-                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                }
-            }
 
-            let tags = reservationTags(reservation)
-            if !tags.isEmpty {
-                Text(tags.joined(separator: " · "))
-                    .dsText(DSTypography.caption, color: DSColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                let tags = reservationTags(reservation)
+                if !tags.isEmpty {
+                    Text(tags.joined(separator: " · "))
+                        .dsText(DSTypography.caption, color: DSColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
-        .padding(DSSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
     }
 
     // MARK: - Feedback Banner
@@ -704,43 +702,43 @@ struct EngineReservationView: View {
     }
 
     private var profileUnavailableNotice: some View {
-        HStack(spacing: DSSpacing.sm) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(DSColor.textSecondary)
+        DSCard(variant: .inset) {
+            HStack(spacing: DSSpacing.sm) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(DSColor.textSecondary)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(loadState == .loading ? "正在读取车辆空调配置…" : "未获取到车辆空调配置")
-                    .dsText(DSTypography.caption, color: DSColor.textPrimary)
-                if loadState != .loading {
-                    Text("开启空调时需读取车辆配置以确定温度与除霜支持情况")
-                        .dsText(DSTypography.label, color: DSColor.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: DSSpacing.xs)
-
-            if loadState != .loading {
-                Button {
-                    Task { await loadProfile() }
-                } label: {
-                    if busyAction == .loadingProfile {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(DSColor.accent)
-                            .frame(minWidth: 56, minHeight: 30)
-                    } else {
-                        Text("重新读取")
-                            .dsText(DSTypography.label, color: DSColor.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(loadState == .loading ? "正在读取车辆空调配置…" : "未获取到车辆空调配置")
+                        .dsText(DSTypography.caption, color: DSColor.textPrimary)
+                    if loadState != .loading {
+                        Text("开启空调时需读取车辆配置以确定温度与除霜支持情况")
+                            .dsText(DSTypography.label, color: DSColor.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .buttonStyle(.glass)
-                .disabled(isBusy)
+
+                Spacer(minLength: DSSpacing.xs)
+
+                if loadState != .loading {
+                    Button {
+                        Task { await loadProfile() }
+                    } label: {
+                        if busyAction == .loadingProfile {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(DSColor.accent)
+                                .frame(minWidth: 56, minHeight: 30)
+                        } else {
+                            Text("重新读取")
+                                .dsText(DSTypography.label, color: DSColor.accent)
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(isBusy)
+                }
             }
         }
-        .padding(DSSpacing.sm)
-        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.inset))
     }
 
     private var currentPlan: String {
@@ -820,6 +818,7 @@ struct EngineReservationView: View {
                     .disabled(isBusy)
                 }
             }
+            .dsGlassGroup()
             .padding(.top, DSSpacing.xs)
         }
     }
@@ -852,9 +851,7 @@ struct EngineReservationView: View {
     // MARK: - Shared UI Helpers
 
     private var hairline: some View {
-        Rectangle()
-            .fill(DSColor.separator)
-            .frame(height: 1 / displayScale)
+        DSHairlineDivider()
     }
 
     // MARK: - Formatting Helpers

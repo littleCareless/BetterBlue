@@ -36,6 +36,7 @@ struct QuickActionGrid: View {
                     .frame(maxWidth: .infinity)
             }
         }
+        .dsGlassGroup()
         .frame(height: Self.height, alignment: .top)
     }
 
@@ -62,24 +63,22 @@ struct QuickActionGrid: View {
 
     private func label(_ action: QuickAction) -> some View {
         VStack(spacing: DSSpacing.xs) {
-            ZStack {
+            DSGlassIcon(diameter: VehicleConsolePanel.Layout.homeButtonDiameter,
+                        tint: action.isActive ? DSColor.accent : nil) {
                 if action.isBusy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(action.isActive ? .white : action.tint)
+                        .tint(action.isActive ? DSColor.textOnAccent : action.tint)
                 } else {
                     Image(systemName: action.systemImage)
-                        .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(
                             action.isActive
-                                ? Color.white
+                                ? DSColor.textOnAccent
                                 : (action.isEnabled ? action.tint : DSColor.textTertiary)
                         )
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
-            .frame(width: 56, height: 56)
-            .glassEffect(.regular.tint(action.isActive ? DSColor.accent : nil).interactive(), in: .circle)
 
             Text(action.title)
                 .font(DSTypography.label)

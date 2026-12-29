@@ -76,6 +76,7 @@ struct RefreshTokenInfoSheet: View {
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             .presentationDetents([.medium, .large])
         }

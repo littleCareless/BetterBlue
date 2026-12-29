@@ -167,7 +167,7 @@ struct ChinaTripView: View {
                 if vehicle.isChinaKia, let warning = vehicle.cabinStatus?.kiaReadings?.first(where: { $0.title == "燃油不足" }) {
                     DSInfoRow("上报油量提醒", value: warning.value, symbol: "fuelpump", warning: warning.warningIcon != nil)
                 }
-                Divider()
+                DSHairlineDivider()
                 if let economy = averageFuelEconomy {
                     Text("上次上报的平均油耗").font(.subheadline.weight(.medium))
                     DSInfoRow("累计", value: formatFuelEconomy(economy.accumulated))
@@ -507,7 +507,7 @@ struct ChinaTripView: View {
                 .id(showDuration)
             }
             ForEach(Array(trips.enumerated()), id: \.offset) { index, item in
-                if index > 0 { Divider() }
+                if index > 0 { DSHairlineDivider() }
                 DisclosureGroup {
                     DSInfoRow("行驶时间", value: formatDurationMinutes(item.tripDrvTime))
                     DSInfoRow("怠速时间", value: formatDurationMinutes(item.tripIdleTime), symbol: "pause.circle")
