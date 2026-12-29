@@ -44,6 +44,7 @@ struct ClimateTemperatureControl: View {
                 .accessibilityElement(children: .combine)
                 stepButton(1)
             }
+            .dsGlassGroup()
 
             Slider(value: Binding(
                 get: { Double(index) },
@@ -104,6 +105,7 @@ struct ClimateChoiceLayout<Content: View>: View {
             ? AnyLayout(VStackLayout(spacing: DSSpacing.xs))
             : AnyLayout(HStackLayout(spacing: DSSpacing.xs))
         layout { content }
+            .dsGlassGroup(spacing: DSSpacing.xs)
     }
 }
 
@@ -129,8 +131,8 @@ struct ClimateChoiceButton: View {
                     color: isSelected ? tint : DSColor.textPrimary)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
-            .glassEffect(.regular.tint(isSelected ? tint.opacity(0.15) : nil).interactive(),
-                         in: .rect(cornerRadius: DSRadius.button))
+            .dsGlass(.regular, tint: isSelected ? tint.opacity(0.15) : nil,
+                     interactive: true, in: .rounded(DSRadius.button))
         }
         .buttonStyle(DSPressStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])

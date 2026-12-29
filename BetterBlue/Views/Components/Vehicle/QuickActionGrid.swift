@@ -36,6 +36,7 @@ struct QuickActionGrid: View {
                     .frame(maxWidth: .infinity)
             }
         }
+        .dsGlassGroup()
         .frame(height: Self.height, alignment: .top)
     }
 
@@ -79,7 +80,8 @@ struct QuickActionGrid: View {
                 }
             }
             .frame(width: 56, height: 56)
-            .glassEffect(.regular.tint(action.isActive ? DSColor.accent : nil).interactive(), in: .circle)
+            .dsGlass(tint: action.isActive ? DSColor.accent : nil, interactive: true,
+                     in: .circle, fallbackFill: action.isActive ? DSColor.accent : DSColor.surfaceElevated)
 
             Text(action.title)
                 .font(DSTypography.label)

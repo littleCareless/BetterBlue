@@ -168,10 +168,11 @@ private struct HomeVehicleStatusChips: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
-                .glassEffect(.regular, in: .rect(cornerRadius: 11))
+                .dsGlass(in: .rounded(DSRadius.md))
                 .accessibilityElement(children: .combine)
             }
         }
+        .dsGlassGroup(spacing: DSSpacing.xs)
         .allowsHitTesting(false)
     }
 }
@@ -207,6 +208,7 @@ private struct VehicleStatusMarkers: View {
             status("后备箱", value: vehicle.trunkOpen, on: "已打开", off: "已关闭", warnWhen: true)
                 .position(x: width / 2, y: height * 0.90)
         }
+        .dsGlassGroup()
     }
 
     private func door(_ title: String, isOpen: Bool?) -> some View {
@@ -234,8 +236,8 @@ private struct VehicleStatusMarkers: View {
         .lineLimit(1)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 11))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 11))
+        .background(Color.black.opacity(0.76), in: DSRadius.rounded(DSRadius.md))
+        .dsGlass(in: .rounded(DSRadius.md), fallbackFill: .black)
         .accessibilityElement(children: .combine)
     }
 }
@@ -340,7 +342,7 @@ struct HomeDualCards: View {
                 .padding(.bottom, DSSpacing.sm)
                 .frame(maxWidth: .infinity, minHeight: 164, maxHeight: .infinity, alignment: .topLeading)
             }
-            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+            .contentShape(DSRadius.rounded(DSRadius.card))
         }
         .buttonStyle(DSPressStyle())
         .accessibilityHint(BetterBlueApp.offlineReview ? "查看燃油详情" : "查看燃油详情和附近油站")
@@ -475,7 +477,7 @@ private struct HomeLocationCard: View {
                     .padding(.vertical, DSSpacing.sm)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+            .contentShape(DSRadius.rounded(DSRadius.card))
         }
         .buttonStyle(DSPressStyle())
         .accessibilityLabel("车辆位置，\(locationLabel)")
@@ -650,7 +652,7 @@ struct HomeFeatureList: View {
                     }
                     .buttonStyle(DSPressStyle())
                     if item != entries.last {
-                        Divider().padding(.leading, DSSpacing.md + 24 + DSSpacing.sm)
+                        DSHairlineDivider(inset: 0).padding(.leading, DSSpacing.md + 24 + DSSpacing.sm)
                     }
                 }
             }

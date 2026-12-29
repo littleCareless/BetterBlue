@@ -54,6 +54,22 @@ enum DSColor {
     static let border = Color.dynamic(light: 0x111114, lightOpacity: 0.14,
                                       dark: 0xF5F5F7, darkOpacity: 0.16)
 
+    // MARK: - Liquid Glass
+
+    static let glassInsetCard = glassColor(light: surfaceElevated, dark: .black.withAlphaComponent(0.22))
+    static let glassInsetCardReducedTransparency = glassColor(light: surfaceElevated, dark: .black.withAlphaComponent(0.40))
+    static let glassHighContrastStroke = glassColor(light: border, dark: .white.withAlphaComponent(0.30))
+    static let glassHairline = glassColor(light: separator, dark: .white.withAlphaComponent(0.07))
+    static let glassTextShadowDark = Color.black.opacity(0.32)
+    static let glassTextShadowLight = Color.white.opacity(0.45)
+
+    private static func glassColor(light: Color, dark: UIColor) -> Color {
+        let day = UIColor(light)
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : day.resolvedColor(with: traits)
+        })
+    }
+
     // MARK: - Immersive hero
 
     /// 首屏沉浸区的背景渐变顶色（与 canvas 衔接）

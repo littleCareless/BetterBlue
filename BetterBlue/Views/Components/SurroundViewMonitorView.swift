@@ -205,24 +205,26 @@ struct SurroundViewMonitorView: View {
     }
 
     private var controlStrip: some View {
-        VStack(spacing: 12) {
-            if let loadError {
-                ErrorDetailsView(error: loadError)
+        DSCard(variant: .standard, padding: 0) {
+            VStack(spacing: DSSpacing.sm) {
+                if let loadError {
+                    ErrorDetailsView(error: loadError)
+                }
+
+                captureCaption
+
+                if availablePositions.count > 1 {
+                    positionPicker
+                }
+
+                captureControls
             }
-
-            captureCaption
-
-            if availablePositions.count > 1 {
-                positionPicker
-            }
-
-            captureControls
+            .dsGlassGroup()
+            .padding(.horizontal, DSSpacing.md)
+            .padding(.top, DSSpacing.sm)
+            .padding(.bottom, DSSpacing.xxs)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
-        .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: .rect)
     }
 
     // MARK: - Image

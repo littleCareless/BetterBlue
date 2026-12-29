@@ -293,6 +293,7 @@ struct VehicleQuickCommandButton: View {
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             }
         }
+        .dsGlassTextShadow()
         .frame(width: diameter, height: diameter)
         .background {
             let selected = isEditing && selectedCommandID == command.id
@@ -301,7 +302,7 @@ struct VehicleQuickCommandButton: View {
                 Circle().fill(fill)
             } else {
                 Circle().fill(fill.opacity(0.74))
-                    .glassEffect(.clear.interactive(), in: .circle)
+                    .dsGlass(.clear, interactive: true, in: .circle, fallbackFill: fill)
             }
         }
         .overlay {
@@ -463,6 +464,7 @@ struct QuickCommandGrid: View {
                 }
             }
         }
+        .dsGlassGroup()
     }
 
     @ViewBuilder

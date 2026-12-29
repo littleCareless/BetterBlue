@@ -603,9 +603,7 @@ struct MainView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background {
-            Color.clear.glassEffect(.regular, in: Capsule())
-        }
+        .dsGlass(in: .capsule)
         .padding(.top, 8)
         .transition(.move(edge: .top).combined(with: .opacity))
         .animation(.easeInOut(duration: 0.25), value: vehicle.coordinate == nil)
@@ -1058,9 +1056,13 @@ struct MainView: View {
             } description: {
                 Text("请在起亚官方网页核对账号并完成绑定，返回后请点击“重新检查”。")
             } actions: {
-                Button("绑定爱车") { showBindingHelp = true }
-                    .buttonStyle(.glassProminent)
-                Button("重新检查") { Task { await loadVehiclesForAllAccounts() } }
+                VStack(spacing: DSSpacing.sm) {
+                    Button("绑定爱车") { showBindingHelp = true }
+                        .buttonStyle(.glassProminent)
+                    Button("重新检查") { Task { await loadVehiclesForAllAccounts() } }
+                        .buttonStyle(.glass)
+                }
+                .dsGlassGroup()
             }
             .alert("打开起亚绑定网页？", isPresented: $showBindingHelp) {
                 Button("继续") {
@@ -1111,7 +1113,7 @@ struct RecenterButton: View {
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
+                .dsGlass(interactive: true, in: .circle)
         }
         .buttonStyle(DSPressStyle())
         .opacity(isShown ? 1 : 0)

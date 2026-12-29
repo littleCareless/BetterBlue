@@ -368,7 +368,7 @@ struct FuelDashboard: View {
                 Map(position: $camera, selection: $selected) {
                     Annotation("手机", coordinate: phone.coordinate) { Image(systemName: "location.circle.fill").foregroundStyle(DSColor.accent).font(.title) }
                     ForEach(stations.items, id: \.self) { item in Marker(item: item).tag(item) }
-                }.frame(height: 220).clipShape(.rect(cornerRadius: DSRadius.inset)).privacySensitive()
+                }.frame(height: 220).clipShape(DSRadius.rounded(DSRadius.inset)).privacySensitive()
                 if selected != nil {
                     Button("显示全部油站", systemImage: "map") { selected = nil; camera = .automatic }
                 }

@@ -17,7 +17,7 @@ struct LoadingOverlayView: View {
                 .ignoresSafeArea()
 
             // Loading card
-            VStack(spacing: 16) {
+            VStack(spacing: DSSpacing.md) {
                 Text("正在添加 \(brandName) 账号…")
                     .font(.headline)
                     .fontWeight(.semibold)
@@ -27,8 +27,8 @@ struct LoadingOverlayView: View {
                     .tint(DSColor.accent)
                     .scaleEffect(1.2)
             }
-            .padding(24)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
+            .padding(DSSpacing.xl)
+            .dsGlass(.regular, in: .rounded(DSRadius.card))
             .padding(.horizontal, 40)
         }
     }

@@ -408,14 +408,17 @@ private struct ClimateQuickPanel: View {
                     Text(SimulatedClimate.notice).font(.footnote).foregroundStyle(DSColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Grid {
+                Grid(horizontalSpacing: DSSpacing.glassGroup, verticalSpacing: DSSpacing.glassGroup) {
                     GridRow { control(.start); control(.stop) }
                     GridRow {
                         control(.cool)
                         if simulated { control(.heat) }
                         else if vehicle.generation >= 3 || vehicle.enableSeatHeatControls { control(.vent) }
                     }
-                }.buttonStyle(.glass).disabled(sending || vehicle.account == nil)
+                }
+                .buttonStyle(.glass)
+                .dsGlassGroup()
+                .disabled(sending || vehicle.account == nil)
                 if sending { ProgressView(simulated ? "正在更新模拟状态…" : "正在提交指令…").tint(DSColor.accent) }
                 if !feedback.isEmpty { Text(feedback).font(.footnote) }
             }

@@ -28,8 +28,8 @@ struct KiaNccwWebView: View {
 
             if loading, request != nil {
                 VStack { ProgressView("加载车辆关怀…") }
-                    .padding(20)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
+                    .padding(DSSpacing.lg)
+                    .dsGlass(.regular, in: .rounded(DSRadius.inset))
             }
 
             if let errorText {

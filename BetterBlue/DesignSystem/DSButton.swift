@@ -127,7 +127,7 @@ struct DSIconButton: View {
                     }
                 }
                 .frame(width: diameter, height: diameter)
-                .glassEffect(.regular.tint(isActive ? DSColor.accentSoft : nil).interactive(), in: .circle)
+                .dsGlass(tint: isActive ? DSColor.accentSoft : nil, interactive: true, in: .circle)
                 if let title {
                     Text(title)
                         .font(DSTypography.label)
@@ -165,7 +165,7 @@ struct DSCircleGlyphButton: View {
                 }
             }
             .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .dsGlass(interactive: true, in: .circle)
         }
         .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(isBusy)
@@ -176,7 +176,7 @@ struct DSCircleGlyphButton: View {
 /// Keep the native Button's tap cancellation and hit region while animating
 /// just the label. Use a smaller displacement for wide cards and rows.
 struct DSPressStyle: ButtonStyle {
-    var scale: CGFloat = 0.982
+    var scale: CGFloat = 0.985
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
@@ -185,6 +185,6 @@ struct DSPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(pressed && !reduceMotion ? scale : 1)
             .opacity(pressed ? (reduceMotion ? 0.65 : 0.82) : 1)
-            .animation(reduceMotion ? nil : (pressed ? .easeOut(duration: 0.09) : .snappy(duration: 0.24)), value: pressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: pressed)
     }
 }

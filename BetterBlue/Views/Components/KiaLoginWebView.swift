@@ -165,19 +165,19 @@ struct KiaLoginWebView: View {
                                     onBundleJSON: handleBundle,
                                     onHTML: handleHTML,
                                     onLoading: { loading = $0 })
-            if loading {
-                ProgressView("加载官方登录页…").padding()
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.inset, style: .continuous))
-            }
             if let errorText {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
                     Text(errorText).multilineTextAlignment(.center)
                     Button("返回重选") { method = nil; self.errorText = nil }
                 }
-                .padding(24)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
-                .padding(32)
+                .padding(DSSpacing.xl)
+                .background(DSColor.surface, in: DSRadius.rounded(DSRadius.card))
+                .padding(DSSpacing.xxl)
+            } else if loading {
+                ProgressView("加载官方登录页…")
+                    .padding(DSSpacing.md)
+                    .dsGlass(.regular, in: .rounded(DSRadius.inset))
             }
         }
     }

@@ -104,6 +104,7 @@ struct NotificationSettingsView: View {
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("关闭提示")
                     }
                 }
@@ -111,7 +112,9 @@ struct NotificationSettingsView: View {
                 .foregroundStyle(DSColor.textPrimary)
                 .padding(.horizontal, DSSpacing.md)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .background(.regularMaterial)
+                .dsGlass(.regular, in: .rounded(DSRadius.card))
+                .padding(.horizontal, DSSpacing.pageMargin)
+                .padding(.vertical, DSSpacing.xs)
             }
         }
         .onChange(of: message) { _, value in

@@ -21,6 +21,7 @@ enum VehicleProfileStorage {
 struct VehicleInfoView: View {
     let bbVehicle: BBVehicle
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingCopiedMessage = false
     @Query private var allClimatePresets: [ClimatePreset]
     @AppStorage private var plate: String
@@ -142,9 +143,9 @@ struct VehicleInfoView: View {
                     Text(simulated ? "模拟车架号已复制" : "车架号已复制")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .glassEffect(.regular, in: .capsule)
-                        .padding(.top, 10)
+                        .padding(.vertical, DSSpacing.xs)
+                        .dsGlass(.regular, in: .capsule)
+                        .padding(.top, DSSpacing.xs2_5)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         .zIndex(1)
                 }
@@ -211,7 +212,7 @@ struct VehicleInfoView: View {
         }
         .padding(.leading, 16)
         .padding(.vertical, 8)
-        .glassEffect(.regular, in: .rect(cornerRadius: DSRadius.card))
+        .background(DSColor.surface, in: DSRadius.rounded(DSRadius.card))
     }
 
     private var odometerText: String? {
@@ -222,9 +223,9 @@ struct VehicleInfoView: View {
 
     private func copyVIN() {
         UIPasteboard.general.string = bbVehicle.vin
-        withAnimation(.easeInOut(duration: 0.22)) { showingCopiedMessage = true }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { showingCopiedMessage = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            withAnimation(.easeInOut(duration: 0.22)) { showingCopiedMessage = false }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { showingCopiedMessage = false }
         }
     }
 
@@ -442,7 +443,7 @@ private struct VehicleEquipment: View {
                         ForEach(sections.indices, id: \.self) { index in
                             let entries = sections[index].1.filter(\.isUnavailable)
                             if !entries.isEmpty {
-                                Text(sections[index].0).font(.subheadline.weight(.semibold)).padding(.top, 10)
+                                Text(sections[index].0).font(.subheadline.weight(.semibold)).padding(.top, DSSpacing.xs2_5)
                                 VehicleReadingRows(rows: entries)
                             }
                         }

@@ -86,6 +86,7 @@ struct VehicleControlPanel: View {
                         controlButton(cmd)
                     }
                 }
+                .dsGlassGroup()
 
                 // 最近一次操作的结果
                 if let last = results.values.first(where: { _ in true }) {
@@ -112,7 +113,7 @@ struct VehicleControlPanel: View {
                     }
                 }
                 .frame(width: 44, height: 44)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .dsGlass(interactive: true, in: .circle)
 
                 Text(cmd.title)
                     .font(.system(size: 11, weight: .medium))

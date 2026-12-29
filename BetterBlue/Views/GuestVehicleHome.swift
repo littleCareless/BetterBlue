@@ -108,10 +108,11 @@ struct GuestVehicleHome: View {
                         Image(systemName: command.systemImage)
                             .font(.system(size: 23))
                             .foregroundStyle(DSColor.textPrimary)
+                            .dsGlassTextShadow()
                             .frame(width: VehicleConsolePanel.Layout.homeButtonDiameter,
                                    height: VehicleConsolePanel.Layout.homeButtonDiameter)
                             .background(DSColor.surfaceElevated.opacity(0.74), in: Circle())
-                            .glassEffect(.clear.interactive(), in: Circle())
+                            .dsGlass(.clear, interactive: true, in: .circle, fallbackFill: DSColor.surfaceElevated)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -136,6 +137,7 @@ struct GuestVehicleHome: View {
                 .foregroundStyle(DSColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .dsGlassGroup()
         .padding(.vertical, 12)
     }
 }

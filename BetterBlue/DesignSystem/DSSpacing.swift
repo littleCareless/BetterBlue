@@ -16,6 +16,7 @@ enum DSSpacing {
     static let xxs: CGFloat = 4
     /// Tight stack: icon → text, title → subtitle.
     static let xs: CGFloat = 8
+    static let xs2_5: CGFloat = 10
     /// Rows within a group.
     static let sm: CGFloat = 12
     /// Padding inside a compact card; gap between tiles.
@@ -31,6 +32,8 @@ enum DSSpacing {
     static let pageMargin = md
     /// Gap between two stacked cards.
     static let cardGap = sm
+    /// Optical spacing for adjacent glass controls.
+    static let glassGroup: CGFloat = 10
     /// Gutter between the columns of a two-up metric row.
     static let columnGap: CGFloat = 10
 }

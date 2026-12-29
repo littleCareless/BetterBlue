@@ -880,7 +880,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .first(where: { $0.activationState == .foregroundActive })?.keyWindow else { return }
         transmissionToast?.removeFromSuperview()
-        let toast = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let toast = UIVisualEffectView(effect: reduceTransparency ? nil : UIGlassEffect(style: .regular))
+        if reduceTransparency { toast.backgroundColor = UIColor(DSColor.surface) }
+        if reduceTransparency || window.traitCollection.accessibilityContrast == .high {
+            toast.layer.borderWidth = 0.5
+            toast.layer.borderColor = UIColor(DSColor.glassHighContrastStroke).resolvedColor(with: window.traitCollection).cgColor
+        }
         let label = UILabel()
         label.text = message
         label.textAlignment = .center
@@ -888,7 +894,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         label.adjustsFontForContentSizeCategory = true
         label.numberOfLines = 0
         toast.isUserInteractionEnabled = false
-        toast.layer.cornerRadius = 18
+        toast.layer.cornerCurve = .continuous
+        toast.layer.cornerRadius = DSRadius.card
         toast.clipsToBounds = true
         window.addSubview(toast)
         toast.contentView.addSubview(label)
@@ -1080,7 +1087,7 @@ struct ContainerFailureView: View {
             .frame(maxHeight: 160)
             .padding(12)
             .background(Color.secondary.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(DSRadius.rounded(DSRadius.inset))
 
             Button {
                 exit(0)

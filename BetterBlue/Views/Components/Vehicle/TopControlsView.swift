@@ -183,6 +183,7 @@ struct VehicleConsolePanel: View {
                 .disabled(runningCommandID != nil)
             }
         }
+        .dsGlassGroup()
         .controlSize(.large)
         .frame(maxWidth: .infinity)
         .frame(height: Layout.editButtonHeight)
