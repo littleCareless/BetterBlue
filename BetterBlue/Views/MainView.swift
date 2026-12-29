@@ -1102,6 +1102,7 @@ struct RecenterButton: View {
 
     let recentering: MapRecentering
     @Binding var isCovered: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isShown = recentering.isOffCenter && !isCovered
@@ -1117,9 +1118,9 @@ struct RecenterButton: View {
         }
         .buttonStyle(DSPressStyle())
         .opacity(isShown ? 1 : 0)
-        .scaleEffect(isShown ? 1 : 0.7)
+        .scaleEffect(isShown || reduceMotion ? 1 : 0.7)
         .allowsHitTesting(isShown)
-        .animation(.snappy(duration: 0.25), value: isShown)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isShown)
         .accessibilityLabel(Self.label)
         .accessibilityHidden(!isShown)
     }

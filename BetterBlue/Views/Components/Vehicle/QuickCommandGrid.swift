@@ -296,13 +296,16 @@ struct VehicleQuickCommandButton: View {
         .dsGlassTextShadow()
         .frame(width: diameter, height: diameter)
         .background {
-            let selected = isEditing && selectedCommandID == command.id
-            let fill = selected || isRunning ? DSColor.accentSoft : DSColor.surfaceElevated
+            let highlighted = isRunning || (isEditing && selectedCommandID == command.id)
             if reduceTransparency || contrast == .increased {
-                Circle().fill(fill)
+                Circle().fill(DSColor.surfaceElevated)
+                    .overlay {
+                        if highlighted { Circle().fill(DSColor.accentSoft) }
+                    }
             } else {
+                let fill = highlighted ? DSColor.accentSoft : DSColor.surfaceElevated
                 Circle().fill(fill.opacity(0.74))
-                    .dsGlass(.clear, interactive: true, in: .circle, fallbackFill: fill)
+                    .dsGlass(.clear, interactive: true, in: .circle, fallbackFill: DSColor.surfaceElevated)
             }
         }
         .overlay {
@@ -312,11 +315,15 @@ struct VehicleQuickCommandButton: View {
             } else if isRunning || (isEditing && selectedCommandID == command.id) || contrast == .increased {
                 Circle().strokeBorder(tint.opacity(0.8), lineWidth: 1.5)
                     .allowsHitTesting(false)
-            } else if !isEditing && command.tone == .unknown {
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isEditing && !isRunning && command.tone == .unknown {
                 Image(systemName: "questionmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(DSColor.textSecondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
     }

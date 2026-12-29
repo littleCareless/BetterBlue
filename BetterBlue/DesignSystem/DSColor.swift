@@ -57,7 +57,8 @@ enum DSColor {
     // MARK: - Liquid Glass
 
     static let glassInsetCard = glassColor(light: surfaceElevated, dark: .black.withAlphaComponent(0.22))
-    static let glassInsetCardReducedTransparency = glassColor(light: surfaceElevated, dark: .black.withAlphaComponent(0.40))
+    // Approximate 40% black over the dark card surface without sampling the backdrop.
+    static let glassInsetCardReducedTransparency = glassColor(light: surfaceElevated, dark: UIColor(hex: 0x10131A))
     static let glassHighContrastStroke = glassColor(light: border, dark: .white.withAlphaComponent(0.30))
     static let glassHairline = glassColor(light: separator, dark: .white.withAlphaComponent(0.07))
     static let glassTextShadowDark = Color.black.opacity(0.32)

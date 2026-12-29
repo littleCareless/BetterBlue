@@ -136,6 +136,7 @@ struct DSIconButton: View {
                         .minimumScaleFactor(0.85)
                 }
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(!isEnabled || isBusy)
@@ -166,6 +167,7 @@ struct DSCircleGlyphButton: View {
             }
             .frame(width: 44, height: 44)
             .dsGlass(interactive: true, in: .circle)
+            .contentShape(Rectangle())
         }
         .buttonStyle(DSPressStyle(scale: 0.94))
         .disabled(isBusy)

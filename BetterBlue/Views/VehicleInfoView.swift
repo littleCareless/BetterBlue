@@ -141,11 +141,12 @@ struct VehicleInfoView: View {
             .overlay(alignment: .top) {
                 if showingCopiedMessage {
                     Text(simulated ? "模拟车架号已复制" : "车架号已复制")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.footnote.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, DSSpacing.xs)
                         .dsGlass(.regular, in: .capsule)
                         .padding(.top, DSSpacing.xs2_5)
+                        .allowsHitTesting(false)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         .zIndex(1)
                 }

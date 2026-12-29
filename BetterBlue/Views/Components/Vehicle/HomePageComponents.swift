@@ -410,6 +410,7 @@ struct HomeDualCards: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
+                .dsGlassGroup(spacing: DSSpacing.xs)
             }
         }
     }

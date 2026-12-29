@@ -105,9 +105,10 @@ private struct DSGlassTextShadow: ViewModifier {
 
 struct DSHairlineDivider: View {
     var inset: CGFloat = DSSpacing.xs2_5
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        DSColor.glassHairline
+        (contrast == .increased ? DSColor.glassHighContrastStroke : DSColor.glassHairline)
             .frame(height: 0.5)
             .padding(.horizontal, inset)
             .allowsHitTesting(false)

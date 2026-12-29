@@ -2309,10 +2309,11 @@ private struct SheetTitle: View {
 private struct HeaderBackdrop: View {
     let isOpaque: Bool
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Group {
-            if isOpaque {
+            if isOpaque || reduceTransparency {
                 Color(uiColor: .sheetBackground)
             } else {
                 Rectangle().fill(.regularMaterial)
